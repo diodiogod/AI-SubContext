@@ -15,3 +15,8 @@
 - Purpose: quick rerun for scene-context vision and subtitle-boundary validation work.
 - The clip is git-ignored and intended only for local testing.
 - If a future agent needs to rerun it against the Windows app, use `powershell.exe` and post both files to the local app instance already visible in the browser, usually `http://127.0.0.1:7861/api/jobs`, with `visual_scene_context=true`.
+
+## UI Verification
+
+- Before judging a browser screenshot after an interface edit, confirm that the main page and embedded tools loaded the current script/style asset version. Reloading the parent alone may leave an older embedded page cached.
+- Verify interactive changes through their visible outcome, including a representative keyboard path. For tab-layout changes, compare header/tab geometry across views; a visually plausible single screenshot does not verify stable navigation.

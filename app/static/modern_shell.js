@@ -8,6 +8,20 @@
   if (params.get("embedded") === "modern") {
     document.body.classList.add("modern-embedded-tool");
     document.querySelector("[data-console-link]")?.remove();
+    if (document.body.classList.contains("review-page")) {
+      const sync = document.getElementById("review-sync-status");
+      const progressHead = document.querySelector(".review-progress-head");
+      const refresh = document.getElementById("review-page-refresh");
+      const actions = document.querySelector(".review-toolbar-actions");
+      if (sync && progressHead) progressHead.insertBefore(sync, document.getElementById("review-progress-value"));
+      if (refresh && actions) {
+        refresh.textContent = "↻";
+        refresh.title = "Refresh subtitles";
+        refresh.setAttribute("aria-label", "Refresh subtitles");
+        actions.append(refresh);
+      }
+      document.querySelector(".workspace-header > .panel-head")?.classList.add("modern-workspace-toolbar-integrated");
+    }
     return;
   }
   if (params.get("from") !== "modern") return;
@@ -29,9 +43,9 @@
   sidebar.innerHTML = `
     <div class="modern-brand"><span>AI</span> SubContext</div>
     <nav class="modern-primary-nav" aria-label="Application">
-      <a href="/modern#setup"><span aria-hidden="true">＋</span> New translation</a>
-      <a href="/modern#jobs"><span aria-hidden="true">☷</span> Jobs</a>
-      <a href="/modern${jobQuery}#overview"><span aria-hidden="true">◫</span> Current job</a>
+      <a href="/#setup"><span aria-hidden="true">＋</span> New translation</a>
+      <a href="/#jobs"><span aria-hidden="true">☷</span> Jobs</a>
+      <a href="/${jobQuery}#overview"><span aria-hidden="true">◫</span> Current job</a>
     </nav>
     <div class="modern-recent-heading">Recent jobs</div>
     <div class="modern-recent-jobs" data-modern-recent-jobs><div class="modern-recent-loading">Loading jobs…</div></div>
@@ -44,10 +58,10 @@
   topbar.innerHTML = `
     <div><div class="modern-kicker">${page === "subtitles" ? "Subtitle review" : "Translation tools"}</div><h1 data-modern-shell-title>${page === "subtitles" ? "Loading job…" : "Prompt Lab"}</h1></div>
     <nav class="modern-view-tabs" aria-label="Job sections">
-      <a href="/modern${jobQuery}#overview">Overview</a>
+      <a href="/${jobQuery}#overview">Overview</a>
       <a href="${subtitlesUrl}" class="${page === "subtitles" ? "is-active" : ""}" ${subtitlesUrl === "#" ? 'aria-disabled="true"' : ""}>Subtitles</a>
       <a href="/prompt-lab?from=modern" class="${page === "prompt" ? "is-active" : ""}">Prompt Lab</a>
-      <a href="/modern${jobQuery}#settings">Settings</a>
+      <a href="/${jobQuery}#settings">Settings</a>
     </nav>
   `;
 
@@ -64,7 +78,7 @@
     const sourceTitle = document.getElementById("review-page-title");
     const shellTitle = topbar.querySelector("[data-modern-shell-title]");
     const syncTitle = () => { shellTitle.textContent = sourceTitle?.textContent || "Subtitle review"; };
-    new MutationObserver(syncTitle).observe(sourceTitle, { childList: true, subtree: true });
+    if (sourceTitle instanceof Node) new MutationObserver(syncTitle).observe(sourceTitle, { childList: true, subtree: true });
     syncTitle();
   }
 
@@ -78,7 +92,7 @@
       for (const job of jobs.slice(0, 8)) {
         const link = document.createElement("a");
         link.className = "modern-recent-job";
-        link.href = `/modern?job=${encodeURIComponent(job.id)}#overview`;
+        link.href = `/?job=${encodeURIComponent(job.id)}#overview`;
         link.title = job.title || job.filename || "Open job";
         const title = document.createElement("strong");
         title.textContent = job.title || job.filename || "Untitled job";

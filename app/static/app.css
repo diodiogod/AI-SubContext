@@ -138,6 +138,7 @@ body {
   gap: 1rem;
   margin-bottom: 1rem;
 }
+:where([hidden]) { display: none !important; }
 .panel-head h2 { margin: 0; font-size: 1.05rem; }
 .form-layout {
   display: grid;
@@ -430,6 +431,33 @@ label {
   align-self: start;
   min-width: 0;
 }
+.form-field {
+  display: grid;
+  gap: 0.45rem;
+  align-self: start;
+  min-width: 0;
+}
+.secret-input-row {
+  position: relative;
+  min-width: 0;
+}
+.secret-input-row input {
+  padding-right: 4.75rem;
+}
+.secret-input-toggle {
+  position: absolute;
+  top: 50%;
+  right: 0.45rem;
+  min-width: 3.7rem;
+  min-height: 2.15rem;
+  padding: 0.35rem 0.65rem;
+  transform: translateY(-50%);
+  border-radius: 9px;
+  font-size: 0.78rem;
+}
+.secret-input-toggle:hover {
+  transform: translateY(-50%);
+}
 .label-row {
   display: inline-flex;
   align-items: center;
@@ -701,7 +729,7 @@ button {
   border: 0;
   border-radius: 999px;
   background: linear-gradient(135deg, var(--accent), var(--accent-strong));
-  color: #0b1114;
+  color: var(--primary-button-text, #0b1114);
   font-weight: 700;
   padding: 0.8rem 1.1rem;
   cursor: pointer;
@@ -2875,6 +2903,17 @@ code {
   display: grid;
   gap: 0.9rem;
 }
+.context-editor-preview {
+  align-self: start;
+  align-content: start;
+  position: sticky;
+  top: 0;
+  min-height: 0;
+}
+.context-editor-preview > .snapshot-preview {
+  max-height: calc(72vh - 3rem);
+  overflow: auto;
+}
 .context-editor-preview.secondary {
   margin-bottom: 0.2rem;
 }
@@ -3856,6 +3895,9 @@ code {
   .review-side-panel {
     position: static;
     max-height: none;
+  }
+  .context-editor-preview {
+    position: static;
   }
 }
 @media (max-width: 820px) {

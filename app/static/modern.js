@@ -1,5 +1,8 @@
 (() => {
   if (window.location.pathname === "/legacy") return;
+  const assetVersion = new URL(document.currentScript.src).searchParams.get("v") || "";
+  const initialWorkspaceJobId = new URLSearchParams(window.location.search).get("job");
+  let initialWorkspaceFilter = new URLSearchParams(window.location.search).get("filter");
 
   document.body.classList.add("modern-ui");
   const shell = document.querySelector(".console-shell");
@@ -21,6 +24,7 @@
       video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/>',
       image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m5 18 5-5 3 3 2-2 4 4"/>',
       help: '<circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.5 2.5 0 1 1 3.3 2.4c-.7.3-1 .8-1 1.6M12 17h.01"/>',
+      legacy: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M13 8l-4 4 4 4M9 12h8"/>',
     };
     return `<svg class="modern-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.file}</svg>`;
   };
@@ -40,9 +44,9 @@
     </div>
     <div class="modern-sidebar-spacer"></div>
     <nav class="modern-secondary-nav" aria-label="Tools">
-      <button type="button" data-modern-view="prompt">${icon("prompt")} Prompt defaults</button>
-      <button type="button" data-modern-app-settings>${icon("settings")} Application settings</button>
-      <a href="/legacy">Legacy interface</a>
+      <button type="button" data-modern-view="prompt" data-modern-prompt-defaults title="Prompt defaults">${icon("prompt")} Prompt defaults</button>
+      <button type="button" data-modern-app-settings title="Application settings">${icon("settings")} Application settings</button>
+      <a href="/legacy" title="Open legacy interface">${icon("legacy")} Legacy interface</a>
     </nav>
   `;
 
@@ -54,15 +58,30 @@
       <h1 data-modern-title>Current translation</h1>
     </div>
     <div class="modern-view-tabs" role="tablist" aria-label="Job sections">
-      <button type="button" role="tab" data-modern-view="overview">${icon("home")} Overview</button>
-      <button type="button" role="tab" class="modern-job-tab" data-modern-view="subtitles" data-modern-workspace disabled>${icon("subtitles")} Subtitles</button>
-      <button type="button" role="tab" class="modern-job-tab" data-modern-view="prompt">${icon("prompt")} Prompt Lab</button>
-      <button type="button" role="tab" data-modern-view="settings">${icon("settings")} Settings</button>
+      <button type="button" role="tab" id="modern-tab-overview" aria-controls="active-job-card" aria-selected="false" tabindex="-1" data-modern-view="overview">${icon("home")} Overview</button>
+      <button type="button" role="tab" id="modern-tab-subtitles" aria-controls="modern-subtitles-panel" aria-selected="false" tabindex="-1" class="modern-job-tab" data-modern-view="subtitles" data-modern-workspace disabled>${icon("subtitles")} Subtitles</button>
+      <button type="button" role="tab" id="modern-tab-prompt" aria-controls="modern-prompt-panel" aria-selected="false" tabindex="-1" class="modern-job-tab" data-modern-view="prompt">${icon("prompt")} Prompt Lab</button>
+      <button type="button" role="tab" id="modern-tab-settings" aria-controls="modern-job-settings" aria-selected="false" tabindex="-1" data-modern-view="settings">${icon("settings")} Settings</button>
     </div>
   `;
 
   shell.before(sidebar);
   shell.prepend(topbar);
+  const connectionBanner = document.createElement("div");
+  connectionBanner.className = "modern-connection-banner";
+  connectionBanner.hidden = true;
+  connectionBanner.setAttribute("role", "status");
+  connectionBanner.innerHTML = '<span>Connection interrupted. Showing the last loaded state while retrying.</span><button type="button" class="ghost small">Retry now</button>';
+  shell.prepend(connectionBanner);
+  connectionBanner.querySelector("button").addEventListener("click", () => void window.fetchJobs?.({ force: true }));
+  window.addEventListener("subtitle-studio:connection-status", event => {
+    const tone = event.detail?.tone;
+    if (tone === "error" && event.detail?.message?.startsWith("Offline")) connectionBanner.hidden = false;
+    else if (tone === "live") connectionBanner.hidden = true;
+    const retry = connectionBanner.querySelector("button");
+    retry.disabled = tone === "syncing";
+    retry.textContent = tone === "syncing" ? "Retrying…" : "Retry now";
+  });
 
   const appSettingsDialog = document.createElement("dialog");
   appSettingsDialog.className = "modern-app-settings-dialog";
@@ -109,8 +128,9 @@
   const toolDeck = document.createElement("section");
   toolDeck.className = "modern-tool-deck";
   toolDeck.innerHTML = `
-    <iframe class="modern-tool-frame modern-subtitles-frame" title="Subtitle workspace"></iframe>
-    <iframe class="modern-tool-frame modern-prompt-frame" title="Prompt Lab" src="/prompt-lab?embedded=modern"></iframe>
+    <iframe id="modern-subtitles-panel" class="modern-tool-frame modern-subtitles-frame" role="tabpanel" aria-labelledby="modern-tab-subtitles" title="Subtitle workspace"></iframe>
+    <iframe id="modern-prompt-panel" class="modern-tool-frame modern-prompt-frame" role="tabpanel" aria-labelledby="modern-tab-prompt" title="Job Prompt Lab"></iframe>
+    <iframe class="modern-tool-frame modern-defaults-frame" title="Prompt defaults" src="/prompt-lab?embedded=modern&v=${encodeURIComponent(assetVersion)}"></iframe>
   `;
   shell.append(toolDeck);
 
@@ -118,11 +138,25 @@
     frame.addEventListener("load", () => {
       const theme = document.body.dataset.modernTheme;
       if (theme && frame.contentDocument?.body) frame.contentDocument.body.dataset.modernTheme = theme;
+      syncToolVisibility();
     });
   }
 
+  function syncToolVisibility() {
+    const view = document.body.dataset.modernView;
+    const defaults = document.body.dataset.modernPromptScope === "defaults";
+    for (const frame of toolDeck.querySelectorAll("iframe")) {
+      const visible = frame.classList.contains("modern-subtitles-frame") ? view === "subtitles"
+        : frame.classList.contains("modern-defaults-frame") ? view === "prompt" && defaults : view === "prompt" && !defaults;
+      frame.contentWindow?.postMessage({ type: "subtitle-studio:tool-visibility", visible }, window.location.origin);
+    }
+  }
+
   const jobSettingsPanel = document.createElement("section");
+  jobSettingsPanel.id = "modern-job-settings";
   jobSettingsPanel.className = "modern-job-settings";
+  jobSettingsPanel.setAttribute("role", "tabpanel");
+  jobSettingsPanel.setAttribute("aria-labelledby", "modern-tab-settings");
   jobSettingsPanel.setAttribute("aria-label", "Current job settings");
   shell.append(jobSettingsPanel);
 
@@ -147,6 +181,13 @@
   let supportingContextOpen = false;
   const openActionMenus = new Set();
   let characterSheetScroll = null;
+  let characterSheetTrigger = null;
+  let characterSheetOpenedByKeyboard = false;
+  let jobSelectionController = null;
+  let jobSelectionRequest = 0;
+  let selectedJob = null;
+  let jobSettingsSignature = "";
+  const viewScrollPositions = new Map();
 
   function enhanceSetup() {
     const form = setupPanel.querySelector("#job-form");
@@ -220,9 +261,10 @@
       if (testStatus) statusGroup.append(testStatus);
       const compactStatus = status => {
         const message = status.textContent.trim();
-        if (!message || !/(failed|error|unavailable|refused)/i.test(message) || message === "Endpoint unavailable") return;
+        if (message === "Endpoint unavailable") return;
         status.title = message;
         status.dataset.fullStatus = message;
+        if (!message || !/(failed|error|unavailable|refused)/i.test(message)) return;
         status.textContent = "Endpoint unavailable";
       };
       const statusObserver = new MutationObserver(records => {
@@ -230,26 +272,45 @@
       });
       for (const status of statusGroup.children) {
         compactStatus(status);
-        statusObserver.observe(status, { childList: true, characterData: true, subtree: true });
+        if (status instanceof Node) statusObserver.observe(status, { childList: true, characterData: true, subtree: true });
       }
     }
 
     const launchActions = form.querySelector(".launch-actions");
     if (launchActions && launchActions.parentElement !== form) form.append(launchActions);
 
+    // Keep the two engine cards together. A spanning files card must not
+    // distribute its extra height between the language and engine controls.
+    const languageSection = form.querySelector(".translation-section");
+    const engineSection = form.querySelector(".model-section");
+    if (languageSection && engineSection) {
+      const engineColumn = document.createElement("div");
+      engineColumn.className = "modern-engine-column";
+      form.insertBefore(engineColumn, languageSection);
+      engineColumn.append(languageSection, engineSection);
+    }
+
     for (const link of form.querySelectorAll('a[href="/prompt-lab"]')) {
-      link.href = "#prompt";
+      link.href = "#prompt-defaults";
       link.dataset.modernView = "prompt";
+      link.setAttribute("data-modern-prompt-defaults", "");
     }
   }
 
   function renderJobSettings(job) {
     if (!jobSettingsPanel) return;
     if (!job) {
+      jobSettingsSignature = "";
       jobSettingsPanel.innerHTML = '<div class="panel modern-settings-empty">Select a job to inspect its settings.</div>';
       return;
     }
     const settings = job.settings || {};
+    const signature = JSON.stringify([job.id, settings]);
+    if (signature === jobSettingsSignature) return;
+    const keepAdvancedOpen = jobSettingsPanel.dataset.jobId === job.id
+      && jobSettingsPanel.querySelector(".modern-settings-advanced")?.open;
+    jobSettingsSignature = signature;
+    jobSettingsPanel.dataset.jobId = job.id;
     const rows = [
       ["Translation", `${settings.source_language || "Source"} → ${settings.target_language || "Target"}`],
       ["Model", settings.model || "Not recorded"],
@@ -257,35 +318,73 @@
       ["Batch size", settings.batch_size ?? "Default"],
       ["Structured context", settings.structured_context === false ? "Off" : "On"],
       ["Visual scene context", settings.visual_scene_context ? "On" : "Off"],
-      ["Visual doubt resolution", settings.visual_resolution ? "On" : "Off"],
+      ["Visual doubt resolution", settings.adaptive_vision ? "On" : "Off"],
       ["Temperature", settings.temperature ?? "Default"],
     ];
+    const advancedRows = [
+      ["Completion token limit", settings.max_completion_tokens ?? "Default"],
+      ["Request timeout", settings.request_timeout_seconds != null ? `${settings.request_timeout_seconds} seconds` : "Default"],
+      ["Initial context strategy", { auto: "Automatic", whole: "Whole subtitle", sample: "Sampled subtitle" }[settings.initial_card_strategy] || "Default"],
+      ["Initial context character limit", settings.initial_card_max_chars ?? "Default"],
+      ...(settings.visual_scene_context ? [
+        ["Scene guide frames", settings.visual_scene_frames ?? "Default"],
+        ["Scene frame maximum side", settings.visual_scene_frame_max_side != null ? `${settings.visual_scene_frame_max_side} px` : "Default"],
+      ] : []),
+      ...(settings.adaptive_vision ? [
+        ["Visual doubts per batch", settings.vision_max_doubts ?? "Default"],
+        ["Frames per doubt", settings.vision_max_frames ?? "Default"],
+        ["Doubt frame maximum side", settings.vision_frame_max_side != null ? `${settings.vision_frame_max_side} px` : "Default"],
+      ] : []),
+    ];
+    const renderRows = values => values.map(([label, value]) => `<div><dt>${escapeHtml(String(label))}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join("");
     jobSettingsPanel.innerHTML = `
       <section class="panel modern-settings-card">
-        <div class="modern-settings-intro"><div><span>Configuration snapshot</span><h2>Settings used by this job</h2></div><p>These values were captured when the translation started.</p></div>
-        <dl>${rows.map(([label, value]) => `<div><dt>${escapeHtml(String(label))}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join("")}</dl>
-        <div class="modern-settings-note"><strong>Prompt configuration saved with this job.</strong><span>The prompt templates and runtime limits used at creation remain part of this job's settings. A supported resume can explicitly adopt newer Prompt Lab values.</span></div>
+        <div class="modern-settings-intro"><div><span>Configuration snapshot</span><h2>Settings used by this job</h2></div><p>The configuration currently saved with this job.</p></div>
+        <dl>${renderRows(rows)}</dl>
+        ${settings.target_language_tips ? `<div class="modern-settings-language"><h3>Saved language tips</h3><p>${escapeHtml(settings.target_language_tips)}</p></div>` : ""}
+        <details class="modern-settings-advanced" ${keepAdvancedOpen ? "open" : ""}><summary>Advanced configuration</summary><dl>${renderRows(advancedRows)}</dl></details>
+        <div class="modern-settings-note"><strong>Prompt configuration saved with this job.</strong><span>The prompt templates and runtime limits used at creation remain part of this job's settings. Resume keeps these saved values. Choose “Resume with prompt defaults” from More actions to adopt newer Prompt Lab values.</span></div>
       </section>`;
+  }
+
+  function setWorkspaceForJob(jobId) {
+    const workspaceTab = topbar.querySelector("[data-modern-workspace]");
+    const subtitlesFrame = toolDeck.querySelector(".modern-subtitles-frame");
+    if (!jobId) return;
+    const workspaceUrl = new URL(`/review/${encodeURIComponent(jobId)}?from=modern`, window.location.origin);
+    localStorage.setItem("ai-subcontext-modern-workspace", workspaceUrl.href);
+    const embeddedUrl = new URL(workspaceUrl.href);
+    embeddedUrl.searchParams.delete("from");
+    embeddedUrl.searchParams.set("embedded", "modern");
+    embeddedUrl.searchParams.set("v", assetVersion);
+    if (initialWorkspaceFilter && initialWorkspaceJobId === jobId) {
+      embeddedUrl.searchParams.set("filter", initialWorkspaceFilter);
+      initialWorkspaceFilter = null;
+    }
+    const currentUrl = subtitlesFrame.getAttribute("src") ? new URL(subtitlesFrame.src) : null;
+    // Refreshing the overview must not reload a workspace already open for this job.
+    if (!currentUrl || currentUrl.pathname !== embeddedUrl.pathname) subtitlesFrame.src = embeddedUrl.href;
+    workspaceTab.disabled = false;
+    workspaceTab.setAttribute("aria-disabled", "false");
   }
 
   function syncJobTabs() {
     const workspaceTab = topbar.querySelector("[data-modern-workspace]");
     const workspaceLink = overviewPanel.querySelector("a[href^='/review/']");
-    const subtitlesFrame = toolDeck.querySelector(".modern-subtitles-frame");
     if (workspaceTab) {
-      workspaceTab.disabled = !workspaceLink;
-      workspaceTab.setAttribute("aria-disabled", String(!workspaceLink));
       if (workspaceLink) {
-        localStorage.setItem("ai-subcontext-modern-workspace", workspaceLink.href);
-        const embeddedUrl = new URL(workspaceLink.href);
-        embeddedUrl.searchParams.delete("from");
-        embeddedUrl.searchParams.set("embedded", "modern");
-        if (subtitlesFrame.src !== embeddedUrl.href) subtitlesFrame.src = embeddedUrl.href;
+        const workspaceId = new URL(workspaceLink.href).pathname.match(/^\/review\/([^/]+)/)?.[1];
+        if (workspaceId) setWorkspaceForJob(decodeURIComponent(workspaceId));
+      } else if (window.modernSelectedJobId) {
+        setWorkspaceForJob(window.modernSelectedJobId);
+      } else {
+        workspaceTab.disabled = true;
+        workspaceTab.setAttribute("aria-disabled", "true");
       }
     }
   }
 
-  function openCharacterSheet(card) {
+  function openCharacterSheet(card, openedByKeyboard = false) {
     const detailDialog = document.getElementById("detail-dialog");
     const detailTitle = document.getElementById("detail-dialog-title");
     const detailBody = document.getElementById("detail-dialog-body");
@@ -300,8 +399,8 @@
     sheet.className = "modern-character-sheet-detail";
     const identity = document.createElement("div");
     identity.className = "modern-character-sheet-identity";
-    const heading = document.createElement("h3");
-    heading.textContent = name;
+    const heading = document.createElement("small");
+    heading.textContent = "Gender inferred from context";
     const genderTag = document.createElement("span");
     genderTag.textContent = gender;
     identity.append(heading, genderTag);
@@ -329,12 +428,19 @@
       page: window.scrollY,
       cast: card.closest(".context-section")?.scrollTop || 0,
     };
+    characterSheetTrigger = card;
+    characterSheetOpenedByKeyboard = openedByKeyboard;
     document.body.style.position = "fixed";
     document.body.style.top = `-${characterSheetScroll.page}px`;
     document.body.style.left = "0";
     document.body.style.right = "0";
     document.body.style.width = "100%";
     detailDialog.dataset.modernCharacterSheet = "true";
+    const eyebrow = detailDialog.querySelector(".mini-eyebrow");
+    if (eyebrow) {
+      eyebrow.dataset.previousLabel = eyebrow.textContent;
+      eyebrow.textContent = "Character sheet";
+    }
     detailDialog.showModal();
   }
 
@@ -342,6 +448,11 @@
     const dialog = event.currentTarget;
     if (dialog.dataset.modernCharacterSheet !== "true" || !characterSheetScroll) return;
     delete dialog.dataset.modernCharacterSheet;
+    const eyebrow = dialog.querySelector(".mini-eyebrow");
+    if (eyebrow?.dataset.previousLabel) {
+      eyebrow.textContent = eyebrow.dataset.previousLabel;
+      delete eyebrow.dataset.previousLabel;
+    }
     document.body.style.position = "";
     document.body.style.top = "";
     document.body.style.left = "";
@@ -352,20 +463,45 @@
     if (scroller) scroller.scrollTop = characterSheetScroll.cast;
     characterSheetScroll = null;
     requestAnimationFrame(() => {
-      if (document.activeElement?.closest?.(".modern-cast-panel .tile-fixed")) document.activeElement.blur();
+      if (characterSheetOpenedByKeyboard && characterSheetTrigger?.isConnected) {
+        characterSheetTrigger.focus({ preventScroll: true });
+      } else if (document.activeElement?.closest?.(".modern-cast-panel .tile-fixed")) {
+        document.activeElement.blur();
+      }
+      characterSheetTrigger = null;
+      characterSheetOpenedByKeyboard = false;
     });
   });
 
   function setHeaderForJob(job) {
     if (!job) return;
-    const title = String(job.title || job.filename || "Translation job");
+    const title = String(job.display_title || job.title || job.display_filename || job.filename || "Translation job");
     topbar.querySelector("[data-modern-kicker]").textContent = `${job?.settings?.source_language || "Source"} → ${job?.settings?.target_language || "Target"}`;
-    topbar.querySelector("[data-modern-title]").textContent = title;
+    const titleNode = topbar.querySelector("[data-modern-title]");
+    titleNode.textContent = title;
+    titleNode.title = title;
   }
 
   function setView(nextView, updateHash = true) {
-    let view = nextView;
-    if ((view === "overview" || view === "subtitles") && overviewPanel.classList.contains("hidden")) {
+    const previousView = document.body.dataset.modernView;
+    if (previousView) viewScrollPositions.set(previousView, window.scrollY);
+    const promptJobId = selectedJob?.id || window.modernSelectedJobId || overviewPanel.querySelector("[data-action][data-id]")?.dataset.id;
+    const defaultsView = nextView === "prompt-defaults" || (nextView === "prompt" && !promptJobId);
+    let view = nextView === "prompt-defaults" ? "prompt" : nextView;
+    if (view === "prompt") {
+      document.body.dataset.modernPromptScope = defaultsView ? "defaults" : "job";
+      if (!defaultsView) {
+        const frame = toolDeck.querySelector(".modern-prompt-frame");
+        if (promptJobId) {
+          const url = new URL("/prompt-lab", window.location.origin);
+          url.searchParams.set("embedded", "modern");
+          url.searchParams.set("v", assetVersion);
+          url.searchParams.set("job", promptJobId);
+          if (frame.src !== url.href) frame.src = url.href;
+        }
+      }
+    }
+    if ((view === "overview" || (view === "subtitles" && !window.modernSelectedJobId)) && overviewPanel.classList.contains("hidden")) {
       pendingOverview = true;
       view = "jobs";
     } else if (view === "overview") {
@@ -377,64 +513,211 @@
     const [kicker, title] = viewMeta[view] || viewMeta.jobs;
     topbar.querySelector("[data-modern-kicker]").textContent = kicker;
     topbar.querySelector("[data-modern-title]").textContent = title;
-    if (view === "overview") {
+    if (view === "prompt" && defaultsView) {
+      topbar.querySelector("[data-modern-title]").textContent = "Prompt defaults";
+      topbar.querySelector("[data-modern-kicker]").textContent = "Application";
+    }
+    if ((["overview", "subtitles", "settings"].includes(view) || (view === "prompt" && !defaultsView)) && selectedJob) {
+      setHeaderForJob(selectedJob);
+    } else if (view === "overview") {
       const visibleJobId = overviewPanel.querySelector("[data-action][data-id]")?.dataset.id;
       const visibleJob = recentJobs.find(job => job.id === visibleJobId);
       if (visibleJob) setHeaderForJob(visibleJob);
     }
     for (const button of document.querySelectorAll("[data-modern-view]")) {
-      const active = button.dataset.modernView === view;
+      const active = button.hasAttribute("data-modern-prompt-defaults")
+        ? view === "prompt" && defaultsView
+        : button.closest(".modern-primary-nav") && button.dataset.modernView === "overview"
+          ? ["overview", "subtitles", "settings"].includes(view) || (view === "prompt" && !defaultsView)
+          : button.dataset.modernView === view && !(view === "prompt" && defaultsView);
       button.classList.toggle("is-active", active);
-      if (button.getAttribute("role") === "tab") button.setAttribute("aria-selected", String(active));
+      if (button.getAttribute("role") === "tab") {
+        button.setAttribute("aria-selected", String(active));
+        button.tabIndex = active ? 0 : -1;
+      } else if (button.closest(".modern-sidebar")) {
+        if (active) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      }
     }
+    overviewPanel.setAttribute("aria-hidden", String(view !== "overview"));
+    toolDeck.querySelector(".modern-subtitles-frame")?.setAttribute("aria-hidden", String(view !== "subtitles"));
+    toolDeck.querySelector(".modern-prompt-frame")?.setAttribute("aria-hidden", String(view !== "prompt" || defaultsView));
+    toolDeck.querySelector(".modern-defaults-frame")?.setAttribute("aria-hidden", String(view !== "prompt" || !defaultsView));
+    jobSettingsPanel.setAttribute("aria-hidden", String(view !== "settings"));
+    syncToolVisibility();
     if (updateHash) {
       const nextUrl = new URL(window.location.href);
-      nextUrl.hash = view;
+      if (selectedJob && (["overview", "subtitles", "settings"].includes(view) || (view === "prompt" && !defaultsView))) nextUrl.searchParams.set("job", selectedJob.id);
+      nextUrl.hash = view === "prompt" && defaultsView ? "prompt-defaults" : view;
       history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
     }
-    window.scrollTo({ top: 0, behavior: "auto" });
+    if (view !== previousView) window.scrollTo({ top: viewScrollPositions.get(view) || 0, behavior: "auto" });
   }
 
   document.addEventListener("click", event => {
     const trigger = event.target.closest("button[data-modern-view], a[data-modern-view]");
     if (!trigger) return;
     event.preventDefault();
-    setView(trigger.dataset.modernView);
+    setView(trigger.hasAttribute("data-modern-prompt-defaults") ? "prompt-defaults" : trigger.dataset.modernView);
+  });
+  window.addEventListener("message", event => {
+    if (event.origin !== window.location.origin || event.source !== toolDeck.querySelector(".modern-prompt-frame")?.contentWindow) return;
+    if (event.data?.type === "subtitle-studio:prompt-defaults") setView("prompt-defaults");
   });
 
-  async function selectJob(jobId) {
-    window.modernSelectedJobId = jobId;
-    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
-    if (!response.ok) throw new Error("Could not load the selected job.");
-    const job = await response.json();
-    setHeaderForJob(job);
-    renderJobSettings(job);
-    if (job.session_context && typeof window.renderContext === "function") {
-      overviewPanel.innerHTML = window.renderContext(job);
-      overviewPanel.classList.remove("hidden");
-      enhanceOverview();
-      window.refreshVisionRails?.(overviewPanel);
-      setView("overview");
-    } else {
-      window.location.href = `/review/${encodeURIComponent(jobId)}?from=modern`;
+  window.addEventListener("message", event => {
+    if (event.origin !== window.location.origin || event.source !== toolDeck.querySelector(".modern-subtitles-frame")?.contentWindow) return;
+    if (event.data?.type === "subtitle-studio:job-updated" && event.data.jobId === selectedJob?.id) {
+      void window.refreshJobDetails?.(event.data.jobId);
+    }
+  });
+
+  window.addEventListener("subtitle-studio:job-settings-updated", event => {
+    if (event.detail?.jobId !== selectedJob?.id) return;
+    const frame = toolDeck.querySelector(".modern-prompt-frame");
+    // Job prompts are a read-only snapshot; refresh them when explicitly replaced.
+    if (frame?.getAttribute("src")) frame.src = frame.src;
+  });
+
+  topbar.querySelector(".modern-view-tabs")?.addEventListener("keydown", event => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const tabs = [...topbar.querySelectorAll('[role="tab"]:not(:disabled)')];
+    const currentIndex = tabs.indexOf(document.activeElement);
+    if (currentIndex < 0 || !tabs.length) return;
+    event.preventDefault();
+    const nextIndex = event.key === "Home"
+      ? 0
+      : event.key === "End"
+        ? tabs.length - 1
+        : (currentIndex + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[nextIndex].focus();
+    setView(tabs[nextIndex].dataset.modernView);
+  });
+
+  window.addEventListener("hashchange", () => {
+    const requestedView = window.location.hash.slice(1);
+    if (["overview", "subtitles", "prompt", "prompt-defaults", "settings", "setup", "jobs"].includes(requestedView)) {
+      setView(requestedView, false);
+    }
+  });
+
+  function renderContextFallback(job) {
+    const status = String(job.status || "queued");
+    const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
+    const pending = ["queued", "processing", "paused"].includes(status);
+    const contextDisabled = job.settings?.structured_context === false;
+    const title = contextDisabled ? "Translation without a context card"
+      : pending ? "Waiting for the first context update" : "No context card was saved";
+    const detail = contextDisabled ? "Structured context is turned off for this job. You can follow its progress and review its subtitle lines."
+      : pending ? "The live context card will appear when the model provides its first update."
+      : "The subtitle workspace and saved job settings are still available.";
+    return `<section class="panel modern-context-pending">
+      <div><span class="modern-kicker">${escapeHtml(status)}</span><h2>${title}</h2></div>
+      <p>${detail}</p>
+      ${job.error ? `<p class="modern-context-error">${escapeHtml(job.error)}</p>` : ""}
+      <div class="progress" role="progressbar" aria-label="Translation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${progress}% translated"><div class="progress-bar" style="width:${progress}%"></div></div>
+      <div class="modern-context-pending-actions"><button type="button" class="ghost" data-modern-view="subtitles">Open subtitles</button>
+      ${status === "paused" ? `<button type="button" class="ghost" data-action="resume" data-id="${escapeHtml(job.id)}">Resume</button>` : ""}
+      ${status === "processing" ? `<button type="button" class="ghost" data-action="pause" data-id="${escapeHtml(job.id)}">Pause</button>` : ""}</div>
+    </section>`;
+  }
+  window.renderModernContextFallback = renderContextFallback;
+
+  async function selectJob(jobId, preferredView = "overview") {
+    const requestId = ++jobSelectionRequest;
+    jobSelectionController?.abort();
+    jobSelectionController = new AbortController();
+    const selectedButton = [...sidebar.querySelectorAll("[data-job-id]")].find(button => button.dataset.jobId === jobId);
+    selectedButton?.setAttribute("aria-busy", "true");
+    const controller = jobSelectionController;
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { signal: controller.signal });
+      if (!response.ok) throw new Error("Could not load the selected job.");
+      const job = await response.json();
+      if (requestId !== jobSelectionRequest) return;
+      window.modernSelectedJobId = jobId;
+      selectedJob = job;
+      const selectedUrl = new URL(window.location.href);
+      if (selectedUrl.searchParams.get("job") !== job.id) selectedUrl.searchParams.delete("filter");
+      selectedUrl.searchParams.set("job", job.id);
+      history.replaceState(null, "", `${selectedUrl.pathname}${selectedUrl.search}${selectedUrl.hash}`);
+      setHeaderForJob(job);
+      renderJobSettings(job);
+      setWorkspaceForJob(job.id);
+      if (job.session_context && typeof window.renderContext === "function") {
+        overviewPanel.innerHTML = window.renderContext(job);
+        overviewPanel.classList.remove("hidden");
+        enhanceOverview();
+        window.refreshVisionRails?.(overviewPanel);
+        pendingOverview = false;
+        setView(["overview", "subtitles", "prompt", "settings"].includes(preferredView) ? preferredView : "overview");
+      } else if (job.job_kind === "review") {
+        pendingOverview = false;
+        setView(preferredView === "settings" ? "settings" : preferredView === "prompt" ? "prompt" : "subtitles");
+      } else {
+        overviewPanel.innerHTML = renderContextFallback(job);
+        overviewPanel.classList.remove("hidden");
+        pendingOverview = false;
+        setView(preferredView === "settings" ? "settings" : preferredView === "prompt" ? "prompt" : preferredView === "subtitles" ? "subtitles" : "overview");
+      }
+      renderRecentJobs(recentJobs);
+    } catch (error) {
+      if (requestId === jobSelectionRequest && error?.name === "AbortError") {
+        throw new Error("Loading this job timed out. Please try again.");
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+      // A newer selection can supersede this request, but its old button must still recover.
+      selectedButton?.removeAttribute("aria-busy");
+      if (requestId === jobSelectionRequest) jobSelectionController = null;
     }
   }
 
-  async function refreshRecentJobs() {
+  function reconcileRemovedSelection(jobs) {
+    const id = selectedJob?.id || window.modernSelectedJobId;
+    // Require a previously observed job: initial and in-flight new selections
+    // may legitimately not have reached the summary list yet.
+    if (!id || !recentJobs.some(job => job.id === id) || jobs.some(job => job.id === id)) return;
+    selectedJob = null;
+    window.modernSelectedJobId = "";
+    pendingOverview = false;
+    overviewPanel.replaceChildren();
+    overviewPanel.classList.add("hidden");
+    jobSettingsPanel.replaceChildren();
+    jobSettingsSignature = "";
+    delete jobSettingsPanel.dataset.jobId;
+    for (const frame of toolDeck.querySelectorAll(".modern-subtitles-frame, .modern-prompt-frame")) frame.removeAttribute("src");
+    const url = new URL(window.location.href);
+    url.searchParams.delete("job");
+    url.searchParams.delete("filter");
+    history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    const view = document.body.dataset.modernView;
+    if (["overview", "subtitles", "settings"].includes(view)
+      || (view === "prompt" && document.body.dataset.modernPromptScope === "job")) setView("jobs");
+    syncJobTabs();
+  }
+
+  function renderRecentJobs(jobs) {
+    reconcileRemovedSelection(jobs);
     const target = sidebar.querySelector("[data-modern-recent-jobs]");
-    try {
-      const response = await fetch("/api/jobs?view=summary");
-      if (!response.ok) throw new Error("Could not load jobs.");
-      const jobs = await response.json();
+      const focusedId = document.activeElement?.closest(".modern-recent-job")?.dataset.jobId;
       recentJobs = jobs;
       const visibleJobId = overviewPanel.querySelector("[data-action][data-id]")?.dataset.id;
       const requestedJobId = new URLSearchParams(window.location.search).get("job");
-      const visibleJob = jobs.find(job => job.id === visibleJobId)
-        || jobs.find(job => job.id === window.modernSelectedJobId)
+      const visibleJob = jobs.find(job => job.id === window.modernSelectedJobId)
+        || jobs.find(job => job.id === visibleJobId)
         || jobs.find(job => job.id === requestedJobId)
         || jobs.find(job => job.session_context && ["processing", "queued", "paused"].includes(job.status));
       if (visibleJob && document.body.dataset.modernView === "overview") setHeaderForJob(visibleJob);
-      if (visibleJob) renderJobSettings(visibleJob);
+      if (visibleJob && (!selectedJob || visibleJob.id === selectedJob.id)) {
+        selectedJob = { ...selectedJob, ...visibleJob, settings: { ...selectedJob?.settings, ...visibleJob.settings } };
+        if (["overview", "subtitles", "settings"].includes(document.body.dataset.modernView)
+          || (document.body.dataset.modernView === "prompt" && document.body.dataset.modernPromptScope === "job")) setHeaderForJob(selectedJob);
+        if (window.location.hash === "#prompt" && document.body.dataset.modernPromptScope === "defaults") setView("prompt", false);
+      }
+      if (visibleJob) renderJobSettings(selectedJob?.id === visibleJob.id ? selectedJob : visibleJob);
       target.innerHTML = "";
       if (!jobs.length) {
         target.innerHTML = `<div class="modern-recent-loading">No saved jobs yet.</div>`;
@@ -445,9 +728,10 @@
         button.type = "button";
         button.className = "modern-recent-job";
         button.dataset.jobId = job.id;
-        button.title = job.title || job.filename || "Open job";
+        if (job.id === window.modernSelectedJobId) button.setAttribute("aria-current", "true");
+        button.title = job.display_title || job.title || job.display_filename || job.filename || "Open job";
         const title = document.createElement("strong");
-        title.textContent = job.title || job.filename || "Untitled job";
+        title.textContent = job.display_title || job.title || job.display_filename || job.filename || "Untitled job";
         const meta = document.createElement("span");
         const translated = Number(job.translated_count ?? job.translated_line_count ?? job.translated_lines?.length ?? 0);
         const source = Number(job.source_count ?? job.source_line_count ?? job.original_lines?.length ?? 0);
@@ -455,15 +739,36 @@
         button.append(title, meta);
         target.append(button);
       }
+      if (focusedId) [...target.querySelectorAll(".modern-recent-job")].find(button => button.dataset.jobId === focusedId)?.focus({ preventScroll: true });
+  }
+
+  async function refreshRecentJobs() {
+    const target = sidebar.querySelector("[data-modern-recent-jobs]");
+    try {
+      const response = await fetch("/api/jobs?view=summary");
+      if (!response.ok) throw new Error("Could not load jobs.");
+      renderRecentJobs(await response.json());
     } catch (error) {
-      target.innerHTML = `<button type="button" class="modern-recent-retry">Could not load jobs · Retry</button>`;
+      if (!recentJobs.length) target.innerHTML = `<button type="button" class="modern-recent-retry">Could not load jobs · Retry</button>`;
     }
   }
+  window.addEventListener("subtitle-studio:jobs-updated", event => {
+    if (Array.isArray(event.detail)) renderRecentJobs(event.detail);
+  });
 
   sidebar.addEventListener("click", event => {
     const jobButton = event.target.closest("[data-job-id]");
     if (jobButton) {
-      void selectJob(jobButton.dataset.jobId).catch(() => setView("jobs"));
+      jobButton.removeAttribute("aria-invalid");
+      const currentView = document.body.dataset.modernView;
+      const preferredView = ["overview", "subtitles", "settings"].includes(currentView)
+        || (currentView === "prompt" && document.body.dataset.modernPromptScope === "job") ? currentView : "overview";
+      void selectJob(jobButton.dataset.jobId, preferredView).catch(error => {
+        if (error?.name === "AbortError") return;
+        jobButton.setAttribute("aria-invalid", "true");
+        jobButton.title = "Could not open this job. Click to retry.";
+        setView("jobs");
+      });
       return;
     }
     if (event.target.closest(".modern-recent-retry")) void refreshRecentJobs();
@@ -474,21 +779,25 @@
     if (characterCard) {
       event.preventDefault();
       event.stopImmediatePropagation();
-      openCharacterSheet(characterCard);
+      openCharacterSheet(characterCard, false);
       return;
     }
     const workspaceLink = event.target.closest("a[href^='/review/']");
-    if (workspaceLink) {
+    if (workspaceLink && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
       event.preventDefault();
-      window.location.assign(workspaceLink.href);
+      const target = new URL(workspaceLink.href, window.location.origin);
+      const jobId = decodeURIComponent(target.pathname.split("/").filter(Boolean).pop());
+      void window.openModernWorkspace(jobId, target.searchParams.get("filter") || "all");
       return;
     }
-    const moreSummary = event.target.closest(".job-more-actions > summary");
+    const moreSummary = event.target.closest("#active-job-card .job-more-actions > summary");
     if (moreSummary) {
       event.preventDefault();
       const menu = moreSummary.parentElement;
       const jobId = menu.dataset.jobMore || "active";
       menu.open = !menu.open;
+      menu.querySelector("summary")?.setAttribute("aria-expanded", String(menu.open));
+      requestAnimationFrame(() => window.positionJobActionMenus?.());
       if (menu.open) openActionMenus.add(jobId);
       else openActionMenus.delete(jobId);
       return;
@@ -503,8 +812,8 @@
       document.documentElement.style.overflowAnchor = "none";
       supporting.open = !supporting.open;
       supportingContextOpen = supporting.open;
-      supportingSummary.blur();
       const pinDisclosure = () => {
+        if (!supportingSummary.isConnected || document.body.dataset.modernView !== "overview") return;
         const delta = supportingSummary.getBoundingClientRect().top - anchorTop;
         if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: "auto" });
       };
@@ -519,6 +828,8 @@
       return;
     }
   });
+
+  window.addEventListener("subtitle-studio:close-menus", () => openActionMenus.clear());
 
   function enhanceOverview() {
     if (overviewPanel.classList.contains("hidden")) {
@@ -567,14 +878,44 @@
       focus.className = "modern-live-context";
       focus.innerHTML = `<div class="modern-section-heading"><div><span>Live context</span><h2>What is happening now</h2></div><span class="modern-live-indicator">Current scene</span></div>`;
       if (scene) focus.append(scene);
+      else {
+        const emptyScene = document.createElement("p");
+        emptyScene.className = "modern-context-empty";
+        const pending = ["queued", "processing", "paused"].includes(visibleJob?.status || selectedJob?.status);
+        emptyScene.textContent = pending
+          ? "No scene update yet. Scene context will appear as translation progresses."
+          : "No scene description was saved for this job.";
+        focus.append(emptyScene);
+      }
 
       const cast = document.createElement("aside");
       cast.className = "modern-cast-panel";
       cast.innerHTML = `<div class="modern-section-heading"><div><span>Character sheets</span><h2>People in context</h2></div></div>`;
       if (characters) cast.append(characters);
+      else {
+        const emptyCast = document.createElement("p");
+        emptyCast.className = "modern-context-empty";
+        emptyCast.textContent = "No characters have been identified yet.";
+        cast.append(emptyCast);
+      }
 
       const characterGrid = cast.querySelector(".grid-characters");
       if (characterGrid) {
+        // Older context snapshots can repeat a character. Keep one visible sheet,
+        // combining aliases and preferring the most informative saved role.
+        const characterDetails = new Map();
+        for (const card of characterGrid.children) {
+          const key = String(card.querySelector(".tile-title-text")?.textContent || "").replace(/^\s*:\s*/, "").trim().toLocaleLowerCase();
+          const role = String(card.querySelector(".tile-copy")?.textContent || "").replace(/^\s*:\s*/, "").trim();
+          const meaningfulRole = /^(?:no role summary yet\.?|role not established yet|main)$/i.test(role) ? "" : role;
+          const detail = characterDetails.get(key) || { role: "", aliases: new Set() };
+          if (meaningfulRole.length > detail.role.length) detail.role = meaningfulRole;
+          card.querySelectorAll(".chip-row > .chip").forEach(chip => {
+            const alias = chip.textContent.trim();
+            if (alias) detail.aliases.add(alias);
+          });
+          characterDetails.set(key, detail);
+        }
         const seen = new Set();
         for (const card of [...characterGrid.children]) {
           const title = card.querySelector(".tile-title-text");
@@ -586,18 +927,42 @@
           }
           seen.add(key);
           title.textContent = normalized;
+          title.title = normalized;
           const copy = card.querySelector(".tile-copy");
           const gender = card.querySelector(".tooltip-tag")?.textContent.trim() || "Unknown";
           if (copy) {
             const normalizedCopy = String(copy.textContent || "").replace(/^\s*:\s*/, "").trim();
-            copy.textContent = normalizedCopy || "Role not established yet";
+            copy.textContent = characterDetails.get(key)?.role || normalizedCopy || "Role not established yet";
           }
-          const chips = card.querySelector(".chip-row");
-          const aliases = chips ? [...chips.children].map(chip => chip.textContent.trim()).filter(Boolean) : [];
+          const aliases = [...(characterDetails.get(key)?.aliases || [])];
+          let chips = card.querySelector(".chip-row");
+          if (aliases.length && !chips) {
+            chips = document.createElement("div");
+            chips.className = "chip-row";
+            card.append(chips);
+          }
           if (chips) {
+            chips.replaceChildren(...aliases.map(alias => {
+              const chip = document.createElement("span");
+              chip.className = "chip";
+              chip.textContent = alias;
+              return chip;
+            }));
             chips.dataset.aliasCount = String(chips.children.length);
             chips.dataset.aliasLabel = chips.children.length === 1 ? "alias" : "aliases";
             chips.setAttribute("aria-label", `Aliases for ${normalized}`);
+            const previewCount = aliases.length > 4 ? 3 : 4;
+            [...chips.children].forEach((chip, index) => {
+              chip.title = aliases[index];
+              if (index >= previewCount) chip.remove();
+            });
+            if (aliases.length > previewCount) {
+              const remaining = document.createElement("span");
+              remaining.className = "chip modern-alias-remainder";
+              remaining.textContent = `+${aliases.length - previewCount} more`;
+              remaining.title = "Open the character sheet to see every alias.";
+              chips.append(remaining);
+            }
           }
           card.querySelector(".tile-actions")?.remove();
           card.dataset.characterName = normalized;
@@ -622,7 +987,12 @@
       });
       more.innerHTML = `<summary><div><strong>Story context & terminology</strong><span>Premise, tone, style, glossary and unresolved ambiguities</span></div><span class="modern-disclosure">Show</span></summary><div class="modern-supporting-grid"></div>`;
       const moreBody = more.querySelector(".modern-supporting-grid");
-      supporting.forEach(item => moreBody.append(item));
+      supporting.forEach(item => {
+        const label = item.querySelector(":scope > .mini-eyebrow")?.textContent.trim().toLowerCase();
+        const kind = { "whole movie premise": "premise", "tone": "tone", "style notes": "style", "glossary": "glossary", "ambiguities": "ambiguities" }[label];
+        if (kind) item.dataset.contextSection = kind;
+        moreBody.append(item);
+      });
       snapshot.append(stage, more);
     }
   }
@@ -636,7 +1006,7 @@
     const card = event.target.closest(".modern-cast-panel .tile-fixed");
     if (!card) return;
     event.preventDefault();
-    openCharacterSheet(card);
+    openCharacterSheet(card, true);
   });
 
   const observer = new MutationObserver(() => {
@@ -647,14 +1017,49 @@
       if (activeJob) renderJobSettings(activeJob);
     }
   });
-  observer.observe(overviewPanel, { childList: true, subtree: true });
+  if (overviewPanel instanceof Node) observer.observe(overviewPanel, { childList: true, subtree: true });
   enhanceOverview();
   enhanceSetup();
   void refreshRecentJobs();
   const hashView = window.location.hash.slice(1);
-  setView(["overview", "subtitles", "prompt", "settings", "setup", "jobs"].includes(hashView) ? hashView : "overview", false);
   const requestedJobId = new URLSearchParams(window.location.search).get("job");
-  if (requestedJobId && hashView !== "setup" && hashView !== "jobs") {
-    void selectJob(requestedJobId).catch(() => setView("jobs"));
+  const initialView = ["overview", "subtitles", "prompt", "prompt-defaults", "settings", "setup", "jobs"].includes(hashView) ? hashView : "overview";
+  if (requestedJobId && !["setup", "jobs", "prompt-defaults"].includes(initialView)) {
+    setView("jobs", false);
+    void selectJob(requestedJobId, initialView).catch(error => {
+      if (error?.name !== "AbortError") setView("jobs");
+    });
+  } else {
+    setView(initialView, false);
   }
+  window.setModernView = setView;
+  window.openModernJob = selectJob;
+  window.openModernWorkspace = (jobId, filter = "all") => {
+    const openWorkspace = () => {
+      if (jobId) setWorkspaceForJob(jobId);
+      const frame = toolDeck.querySelector(".modern-subtitles-frame");
+      if (frame) {
+        const url = new URL(frame.src);
+        if (filter && filter !== "all") url.searchParams.set("filter", filter);
+        else url.searchParams.delete("filter");
+        if (frame.src !== url.href) frame.src = url.href;
+      }
+      const nextUrl = new URL(window.location.href);
+      if (jobId) nextUrl.searchParams.set("job", jobId);
+      if (filter && filter !== "all") nextUrl.searchParams.set("filter", filter);
+      else nextUrl.searchParams.delete("filter");
+      nextUrl.hash = "subtitles";
+      history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+      setView("subtitles", false);
+    };
+    if (jobId && jobId !== window.modernSelectedJobId) {
+      return selectJob(jobId, "subtitles").then(() => {
+        if (window.modernSelectedJobId === jobId) openWorkspace();
+      }).catch(error => {
+        if (error?.name !== "AbortError") setView("jobs");
+      });
+    }
+    openWorkspace();
+    return Promise.resolve();
+  };
 })();

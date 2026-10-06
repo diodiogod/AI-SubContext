@@ -40,6 +40,8 @@ const returnToModern = new URLSearchParams(window.location.search).get("from") =
 document.querySelector("[data-console-link]")?.setAttribute("href", returnToModern ? "/modern#overview" : "/");
 
 const jobId = window.location.pathname.split("/").filter(Boolean).pop();
+const isEmbeddedWorkspace = new URLSearchParams(window.location.search).get("embedded") === "modern";
+let embeddedWorkspaceVisible = !isEmbeddedWorkspace || window.frameElement?.getAttribute("aria-hidden") !== "true";
 const VALID_REVIEW_FILTERS = new Set(["all", "suspect", "error", "fixed", "edited", "active", "pending", "missing", "normal"]);
 const requestedReviewFilter = new URLSearchParams(window.location.search).get("filter");
 const REVIEW_SCROLL_STATE_KEY = `ai-subcontext-review-scroll-state:${jobId}`;
@@ -71,6 +73,7 @@ let selectionAnchorPosition = null;
 const lineDrafts = new Map();
 const instructionDrafts = new Map();
 const contextDrafts = new Map();
+const contextDraftBaselines = new Map();
 const loadedBatchSnapshots = new Map();
 let reviewScrollRestorePending = true;
 let reviewScrollSaveFrame = null;
@@ -96,6 +99,7 @@ const rawEditorOpenPositions = new Set();
 function setReviewSyncStatus(message, tone = "live") {
   if (!syncStatusEl) return;
   syncStatusEl.textContent = message;
+  syncStatusEl.title = message;
   syncStatusEl.dataset.tone = tone;
 }
 
@@ -233,11 +237,9 @@ function renderSubtitlePreview(value, { compact = false } = {}) {
       </div>
     `;
   }
-  return `
-    <div class="subtitle-preview ${parsed.formatted ? "is-formatted" : "is-plain"} ${compact ? "compact" : ""}">
-      ${parsed.html}
-    </div>
-  `;
+  // Do not indent this content: white-space: pre-wrap would display template
+  // whitespace as extra subtitle lines and change the preview's alignment.
+  return `<div class="subtitle-preview ${parsed.formatted ? "is-formatted" : "is-plain"} ${compact ? "compact" : ""}">${parsed.html}</div>`;
 }
 
 function defaultReviewColumnState() {
@@ -1272,8 +1274,8 @@ function renderSide(job) {
 
 function renderHeader(job) {
   const referenceTracks = Array.isArray(job?.reference_tracks) ? job.reference_tracks : [];
-  titleEl.textContent = job.title || job.filename || "Review";
-  metaEl.textContent = `${job.filename || "Job"} • ${job.settings?.source_language || "src"} → ${job.settings?.target_language || "tgt"} • ${job.settings?.model || "model"}${referenceTracks.length ? ` • ${referenceTracks.length} reference track(s)` : ""}`;
+  titleEl.textContent = job.display_title || job.title || job.display_filename || job.filename || "Review";
+  metaEl.textContent = `${job.display_filename || job.filename || "Job"} • ${job.settings?.source_language || "src"} → ${job.settings?.target_language || "tgt"} • ${job.settings?.model || "model"}${referenceTracks.length ? ` • ${referenceTracks.length} reference track(s)` : ""}`;
   const progress = formatProgress(job.progress || 0);
   if (progressStatusEl) {
     progressStatusEl.innerHTML = statusBadge(job.status || "queued");
@@ -1283,12 +1285,20 @@ function renderHeader(job) {
   }
   if (progressBarEl) {
     const numericProgress = Math.max(0, Math.min(100, Number(job.progress || 0)));
+    const roundedProgress = Math.round(numericProgress);
+    const sourceCount = Array.isArray(job.original_lines) ? job.original_lines.length : 0;
+    const translatedCount = Array.isArray(job.translated_lines) ? job.translated_lines.length : 0;
+    const lineSummary = sourceCount > 0
+      ? `${translatedCount} of ${sourceCount} lines translated`
+      : "No source lines available";
+    const valueText = `${lineSummary}, ${roundedProgress}% complete, ${statusLabel(job.status || "queued")}`;
     progressBarEl.style.width = `${numericProgress}%`;
     progressBarEl.parentElement?.setAttribute("role", "progressbar");
-    progressBarEl.parentElement?.setAttribute("aria-label", "Job progress");
+    progressBarEl.parentElement?.setAttribute("aria-label", "Translation progress");
     progressBarEl.parentElement?.setAttribute("aria-valuemin", "0");
     progressBarEl.parentElement?.setAttribute("aria-valuemax", "100");
-    progressBarEl.parentElement?.setAttribute("aria-valuenow", String(numericProgress));
+    progressBarEl.parentElement?.setAttribute("aria-valuenow", String(roundedProgress));
+    progressBarEl.parentElement?.setAttribute("aria-valuetext", valueText);
   }
   if (progressCardEl) {
     progressCardEl.classList.toggle("is-idle", !["processing", "paused", "queued", "failed", "completed"].includes(job.status));
@@ -1350,6 +1360,8 @@ async function fetchJob({ force = false } = {}) {
   if (force) reviewFetchController?.abort();
   const controller = new AbortController();
   reviewFetchController = controller;
+  let timedOut = false;
+  const timeout = window.setTimeout(() => { timedOut = true; controller.abort(); }, 12000);
   reviewFetchInFlight = true;
   if (force) setReviewSyncStatus("Syncing…", "syncing");
   try {
@@ -1380,7 +1392,7 @@ async function fetchJob({ force = false } = {}) {
     setReviewSyncStatus(pendingReviewRender ? "Update ready · finish editing" : "Live", pendingReviewRender ? "paused" : "live");
     if (recovered) showReviewToast("Connection restored. Review data is current.", "success");
   } catch (error) {
-    if (error?.name === "AbortError") return;
+    if (error?.name === "AbortError" && !timedOut) return;
     if (sequence !== reviewFetchSequence) return;
     setReviewSyncStatus("Offline · retrying", "error");
     if (!reviewConnectionFailed) {
@@ -1388,6 +1400,7 @@ async function fetchJob({ force = false } = {}) {
     }
     reviewConnectionFailed = true;
   } finally {
+    window.clearTimeout(timeout);
     if (reviewFetchController === controller) {
       reviewFetchController = null;
       reviewFetchInFlight = false;
@@ -1410,6 +1423,9 @@ function finishReviewMutation({ refresh = true, status = "Live", tone = "live" }
   reviewMutationDepth = Math.max(0, reviewMutationDepth - 1);
   if (reviewMutationDepth > 0) return;
   setReviewSyncStatus(status, tone);
+  if (tone === "live" && isEmbeddedWorkspace) {
+    window.parent.postMessage({ type: "subtitle-studio:job-updated", jobId }, window.location.origin);
+  }
   if (refresh) void fetchJob({ force: true });
 }
 
@@ -1769,6 +1785,7 @@ function renderSnapshotDialog(job, batchIndex) {
     return;
   }
   const draftKey = snapshotDraftKey(batchIndex);
+  contextDraftBaselines.set(draftKey, normalizeContextInput(batch.input_context || batch.session_context || job.session_context || {}));
   const currentDraft = contextDrafts.get(draftKey) || normalizeContextInput(batch.input_context || batch.session_context || job.session_context || {});
   snapshotBody.innerHTML = renderContextEditor("workspace-snapshot", currentDraft, `
     <div class="snapshot-meta-row">
@@ -1784,8 +1801,38 @@ function renderSnapshotDialog(job, batchIndex) {
     </section>
   `);
   const operationPending = batchCardOperationToken !== 0;
+  window.ContextEditorSections?.enhance(snapshotBody, "workspace-snapshot");
   saveSnapshotBtn.disabled = operationPending;
   generateSnapshotBtn.disabled = operationPending;
+  updateBatchContextDraftState();
+}
+
+function updateBatchContextDraftState() {
+  if (!document.body.matches(".modern-embedded-tool, .modern-tool-ui")) return;
+  const actions = snapshotDialog.querySelector(".dialog-form > .actions");
+  if (!actions) return;
+  let status = actions.querySelector(".modern-context-draft");
+  if (!status) {
+    status = document.createElement("span");
+    status.className = "modern-context-draft";
+    status.setAttribute("role", "status");
+    actions.prepend(status);
+  }
+  const dirty = openBatchIndex !== null && contextDrafts.has(snapshotDraftKey(openBatchIndex));
+  status.textContent = dirty ? "Unsaved draft" : "No unsaved changes";
+  status.dataset.dirty = String(dirty);
+}
+
+function rememberBatchContextDraft(scope) {
+  if (openBatchIndex === null) return;
+  const key = snapshotDraftKey(openBatchIndex);
+  const draft = normalizeContextInput(readContextEditor(scope, snapshotBody));
+  const baseline = contextDraftBaselines.get(key);
+  const fingerprint = window.ContextEditorSections?.fingerprint;
+  if (baseline && fingerprint && fingerprint(draft) === fingerprint(baseline)) contextDrafts.delete(key);
+  else contextDrafts.set(key, draft);
+  updateBatchContextDraftState();
+  scheduleReviewUiSave();
 }
 
 async function openSelectedBatchCard() {
@@ -1998,11 +2045,9 @@ function removeContextRow(scope, button) {
   const row = button.closest("[data-editor-row]");
   if (!row) return;
   row.remove();
-  if (openBatchIndex !== null) {
-    contextDrafts.set(snapshotDraftKey(openBatchIndex), normalizeContextInput(readContextEditor(scope, snapshotBody)));
-    scheduleReviewUiSave();
-  }
+  rememberBatchContextDraft(scope);
   syncContextPreview(scope, snapshotBody);
+  window.ContextEditorSections?.refresh(snapshotBody);
 }
 
 function addContextRow(scope, kind) {
@@ -2012,8 +2057,16 @@ function addContextRow(scope, kind) {
   } else {
     draft.glossary.push({ term: "", meaning: "", keep: true });
   }
-  contextDrafts.set(snapshotDraftKey(openBatchIndex), draft);
-  renderSnapshotDialog(currentJob, openBatchIndex);
+  const list = snapshotBody.querySelector(`[data-context-list="${kind}"][data-context-scope="${scope}"]`);
+  if (!list) return;
+  list.querySelector(":scope > .job-meta")?.remove();
+  list.insertAdjacentHTML("beforeend", kind === "character"
+    ? renderCharacterEditorRow(scope, draft.characters.at(-1), draft.characters.length - 1)
+    : renderGlossaryEditorRow(scope, draft.glossary.at(-1), draft.glossary.length - 1));
+  window.ContextEditorSections?.refresh(snapshotBody);
+  syncContextPreview(scope, snapshotBody);
+  rememberBatchContextDraft(scope);
+  list.lastElementChild?.querySelector("input")?.focus();
 }
 
 document.addEventListener("click", (event) => {
@@ -2238,7 +2291,7 @@ document.addEventListener("input", (event) => {
     return;
   }
   if (snapshotDialog.open && event.target.closest("[data-context-field], [data-context-character], [data-context-glossary]")) {
-    contextDrafts.set(snapshotDraftKey(openBatchIndex), normalizeContextInput(readContextEditor("workspace-snapshot", snapshotBody)));
+    rememberBatchContextDraft("workspace-snapshot");
     syncContextPreview("workspace-snapshot", snapshotBody);
     scheduleReviewUiSave();
   }
@@ -2358,10 +2411,24 @@ reviewConfirmDialog?.addEventListener("close", () => {
 window.addEventListener("pagehide", saveReviewUiState, { passive: true });
 window.addEventListener("beforeunload", saveReviewUiState, { passive: true });
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) {
+  if (document.hidden || !embeddedWorkspaceVisible) {
     reviewFetchController?.abort();
     setReviewSyncStatus("Paused in background", "paused");
   } else {
+    void fetchJob({ force: true });
+  }
+});
+
+window.addEventListener("message", event => {
+  if (!isEmbeddedWorkspace || event.origin !== window.location.origin || event.source !== window.parent
+    || event.data?.type !== "subtitle-studio:tool-visibility" || typeof event.data.visible !== "boolean") return;
+  const changed = embeddedWorkspaceVisible !== event.data.visible;
+  embeddedWorkspaceVisible = event.data.visible;
+  if (!changed) return;
+  if (!embeddedWorkspaceVisible) {
+    reviewFetchController?.abort();
+    setReviewSyncStatus("Paused while tab is hidden", "paused");
+  } else if (!document.hidden) {
     void fetchJob({ force: true });
   }
 });
@@ -2375,7 +2442,7 @@ document.addEventListener("focusout", () => {
 });
 
 applyReviewDensity();
-void fetchJob();
+if (embeddedWorkspaceVisible) void fetchJob();
 setInterval(() => {
-  if (!document.hidden) void fetchJob();
+  if (!document.hidden && embeddedWorkspaceVisible) void fetchJob();
 }, 2500);

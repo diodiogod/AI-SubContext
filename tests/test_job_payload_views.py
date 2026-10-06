@@ -215,6 +215,7 @@ class JobPayloadViewTests(unittest.TestCase):
         self.assertEqual(
             set(payload["settings"]),
             {
+                "base_url",
                 "model",
                 "source_language",
                 "target_language",
@@ -222,6 +223,7 @@ class JobPayloadViewTests(unittest.TestCase):
                 "structured_context",
                 "visual_scene_context",
                 "adaptive_vision",
+                "temperature",
                 "request_timeout_seconds",
             },
         )

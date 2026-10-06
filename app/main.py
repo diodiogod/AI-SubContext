@@ -5,12 +5,12 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
@@ -157,15 +157,32 @@ async def reject_foreign_browser_api_requests(request: Request, call_next):
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+def _display_job_label(value: str) -> str:
+    """Repair recognizable historical Windows UTF-8/CP850 label damage only."""
+    if not any("\u2500" <= char <= "\u257f" for char in value):
+        return value
+    try:
+        return value.encode("cp850").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
+def _job_display_labels(job: TranslationJob) -> dict[str, str]:
+    # Keep the original API fields, stored metadata, and filesystem paths intact.
+    return {"display_title": _display_job_label(job.title), "display_filename": _display_job_label(job.filename)}
+
+
 def _job_payload(job) -> dict:
-    return job.model_dump(mode="json", exclude={"video_path"})
+    return job.model_dump(mode="json", exclude={"video_path"}) | _job_display_labels(job)
 
 
 _SUMMARY_SETTING_FIELDS = {
+    "base_url",
     "model",
     "source_language",
     "target_language",
     "batch_size",
+    "temperature",
     "structured_context",
     "visual_scene_context",
     "adaptive_vision",
@@ -313,6 +330,7 @@ def _job_summary_payload(job: TranslationJob) -> dict:
         model_activity_logs=model_activity_logs,
         review_counts=review_counts,
     )
+    payload.update(_job_display_labels(job))
     return payload
 
 
@@ -341,6 +359,7 @@ def _job_review_payload(job: TranslationJob) -> dict:
         )
         for issue in job.validation_issues
     ]
+    payload.update(_job_display_labels(job))
     return payload
 
 
@@ -372,29 +391,43 @@ def _batch_context_payload(job: TranslationJob, batch_index: int) -> dict | None
     }
 
 
+def _interface_page(filename: str) -> FileResponse:
+    # Revalidate the HTML shell so embedded tools pick up new versioned assets.
+    return FileResponse(os.path.join(STATIC_DIR, filename), headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
 async def root() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return _interface_page("index.html")
 
 
 @app.get("/modern")
 async def modern_console() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return _interface_page("index.html")
 
 
 @app.get("/legacy")
 async def legacy_console() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    return _interface_page("index.html")
 
 
 @app.get("/review/{job_id}")
-async def review_workspace(job_id: str) -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "review.html"))
+async def review_workspace(job_id: str, request: Request) -> Response:
+    if request.query_params.get("from") == "modern" and request.query_params.get("embedded") != "modern":
+        params = {"job": job_id}
+        if request.query_params.get("filter"):
+            params["filter"] = request.query_params["filter"]
+        return RedirectResponse(f"/?{urlencode(params)}#subtitles", headers={"Cache-Control": "no-cache"})
+    return _interface_page("review.html")
 
 
 @app.get("/prompt-lab")
-async def prompt_lab() -> FileResponse:
-    return FileResponse(os.path.join(STATIC_DIR, "prompt_lab.html"))
+async def prompt_lab(request: Request) -> Response:
+    if request.query_params.get("from") == "modern" and request.query_params.get("embedded") != "modern":
+        job_id = request.query_params.get("job")
+        target = f"/?{urlencode({'job': job_id})}#prompt" if job_id else "/#prompt-defaults"
+        return RedirectResponse(target, headers={"Cache-Control": "no-cache"})
+    return _interface_page("prompt_lab.html")
 
 
 @app.get("/api/health")

@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20260731-ux-lab-3" />
-    <link rel="stylesheet" href="/static/modern.css?v=20260910-light-theme-9" />
+    <link rel="stylesheet" href="/static/app.css?v=20261003-ui-care-38" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261005-character-sheets-1" />
   </head>
   <body class="tool-page prompt-lab-page">
     <main class="shell review-shell tool-shell">
@@ -26,11 +26,17 @@
           </div>
           <div class="actions">
             <div id="prompt-lab-status" class="prompt-lab-save-state" role="status" aria-live="polite">Loading prompt defaults...</div>
+            <button type="button" id="prompt-lab-retry" class="ghost" hidden>Retry loading</button>
             <a class="ghost link-button" href="/" data-console-link>Console</a>
             <button type="button" id="prompt-lab-reset" class="ghost">Reset to Defaults</button>
             <button type="button" id="prompt-lab-save">Save Changes</button>
           </div>
         </div>
+      </section>
+
+      <section id="prompt-lab-scope" class="panel prompt-lab-scope" hidden>
+        <div><strong>Job prompt snapshot</strong><p id="prompt-lab-scope-copy" class="job-meta"></p></div>
+        <button type="button" id="prompt-lab-open-defaults" class="ghost">Edit prompt defaults</button>
       </section>
 
       <section class="panel">
@@ -121,7 +127,7 @@
 
     </main>
 
-    <script src="/static/prompt_lab.js?v=20260909-modern-return-3"></script>
-    <script src="/static/modern_shell.js?v=20260909-modern-35"></script>
+    <script src="/static/prompt_lab.js?v=20261003-ui-care-38"></script>
+    <script src="/static/modern_shell.js?v=20261003-ui-care-38"></script>
   </body>
   </html>
