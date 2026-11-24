@@ -1552,6 +1552,7 @@ async function retranslateLineAt(position, instruction = "") {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ extra_instruction: instruction }),
     });
+    if (response.status === 409) throw new Error("The subtitle changed during retranslation. The newer edit was kept.");
     if (!response.ok) throw new Error("Could not retranslate subtitle line.");
     const data = await response.json();
     currentJob = data.job;

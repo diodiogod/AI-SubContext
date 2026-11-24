@@ -4,8 +4,10 @@ import asyncio
 import base64
 import os
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 from app.models import SubtitleLine, VisualDoubt
 from app.srt_utils import timestamp_to_milliseconds
@@ -336,30 +338,43 @@ class VideoFrameProvider:
             f"scale='if(gt(iw,ih),min(iw,{max_side}),-2)':"
             f"'if(gt(iw,ih),-2,min(ih,{max_side}))'"
         )
-        process = await asyncio.create_subprocess_exec(
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-ss",
-            f"{timestamp_seconds:.3f}",
-            "-i",
-            str(video_path),
-            "-frames:v",
-            "1",
-            "-vf",
-            scale_filter,
-            "-q:v",
-            "6",
-            "-y",
-            str(output_path),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        _, stderr = await process.communicate()
-        if process.returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
-            message = stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(message or "FFmpeg could not extract the requested video frame")
+        temporary_path = output_path.with_name(f".{output_path.stem}-{uuid4().hex}.jpg")
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "ffmpeg",
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{timestamp_seconds:.3f}",
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                scale_filter,
+                "-q:v",
+                "6",
+                "-y",
+                str(temporary_path),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, stderr = await process.communicate()
+            except asyncio.CancelledError:
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                await process.communicate()
+                raise
+            if process.returncode != 0 or not temporary_path.is_file() or temporary_path.stat().st_size == 0:
+                message = stderr.decode("utf-8", errors="replace").strip()
+                raise RuntimeError(message or "FFmpeg could not extract the requested video frame")
+            temporary_path.replace(output_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
     def remove_job_cache(self, job_id: str) -> None:
         shutil.rmtree(self.cache_root / job_id, ignore_errors=True)

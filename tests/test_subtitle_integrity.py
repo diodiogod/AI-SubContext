@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
 from app.config import TranslationSettings
-from app.models import SubtitleLine
+from app.models import SessionContext, SubtitleLine
 from app.subtitle_formatting import (
     protect_subtitle_formatting,
     restore_subtitle_formatting,
@@ -23,6 +23,7 @@ from app.translator import (
     _translation_item_text,
     _translation_items,
     _single_translation_text,
+    merge_session_context,
     _validate_translated_batch,
 )
 
@@ -38,6 +39,70 @@ def settings() -> TranslationSettings:
 
 
 class SubtitleFormattingTests(unittest.TestCase):
+    def test_malformed_rolling_context_entries_are_ignored(self) -> None:
+        context = merge_session_context(
+            None,
+            {
+                "characters": ["Mirel Larush", {"name": "Madeleine", "role": "mother"}],
+                "glossary": ["embalsamamiento", {"term": "alcalde", "meaning": "prefeito"}],
+            },
+        )
+
+        self.assertEqual([item.name for item in context.characters], ["Madeleine"])
+        self.assertEqual([item.term for item in context.glossary], ["alcalde"])
+
+    def test_non_list_rolling_context_collections_are_ignored(self) -> None:
+        context = merge_session_context(
+            None,
+            {"characters": "Mirel Larush", "glossary": {"term": "alcalde"}},
+        )
+
+        self.assertEqual(context.characters, [])
+        self.assertEqual(context.glossary, [])
+
+    def test_invalid_nested_context_updates_preserve_existing_fields(self) -> None:
+        previous = merge_session_context(
+            None,
+            {
+                "style_notes": ["Use a casual register."],
+                "characters": [{"name": "Mara", "role": "Conductor", "gender": "f", "aliases": ["Ma"]}],
+                "glossary": [{"term": "platform", "meaning": "plataforma", "keep": False}],
+            },
+        )
+        updated = merge_session_context(
+            previous,
+            {
+                "style_notes": 12,
+                "unresolved_ambiguities": "This string should not become individual characters",
+                "characters": [{"name": "Mara", "role": None, "aliases": None}, {"name": None}],
+                "glossary": [{"term": "platform", "meaning": None, "keep": "false"}, {"term": []}],
+            },
+        )
+        self.assertEqual(updated, previous)
+        self.assertEqual(merge_session_context(previous, "incomplete model output"), previous)
+
+    def test_invalid_model_positions_leave_valid_translations_available_for_recovery(self) -> None:
+        translator = OpenAICompatibleTranslator()
+        source_lines = [SubtitleLine(position=index, text=f"Line {index}") for index in range(4)]
+        response = {
+            "translations": [
+                {"position": "0", "text": "Primeira legenda."},
+                {"position": True, "text": "Invalid boolean position."},
+                {"position": 2.8, "text": "Invalid fractional position."},
+                {"position": None, "text": "Invalid null position."},
+            ],
+            "state_update": 42,
+            "visual_doubts": False,
+        }
+        with patch.object(translator, "_chat_json", new=AsyncMock(return_value=response)):
+            lines, context, doubts = asyncio.run(translator._translate_batch_once(
+                settings(), source_lines, SessionContext(scene_context="Waiting at the station."),
+                allow_visual_doubts=True, include_state_update=True,
+            ))
+        self.assertEqual([line.text for line in lines], ["Primeira legenda.", "", "", ""])
+        self.assertEqual(context.scene_context, "Waiting at the station.")
+        self.assertEqual(doubts, [])
+
     def test_prompt_only_json_fallback_is_cached_and_warned_once(self) -> None:
         responses = [
             httpx.Response(400, text="response_format is unsupported", request=httpx.Request("POST", "http://localhost")),
@@ -114,6 +179,11 @@ class SubtitleFormattingTests(unittest.TestCase):
             ),
             "Tradução corrigida",
         )
+
+    def test_wrapped_revision_keeps_metadata_out_of_subtitle_text(self) -> None:
+        response = {"notes": "Kept the original tone.", "lines": [{"position": 4, "text": "Até amanhã."}]}
+        self.assertEqual(_single_translation_text(response, 4), "Até amanhã.")
+        self.assertEqual(_single_translation_text(response, 5), "")
 
     def test_translation_collection_accepts_prompt_only_lines_alias(self) -> None:
         items = [{"position": 56, "text": "Eu... um..."}]

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from datetime import timedelta
+from itertools import count
 from statistics import median
 from typing import Iterable
 
@@ -14,6 +16,10 @@ AI_DISCLOSURE_DELAY_SECONDS = 60
 AI_DISCLOSURE_DURATION_SECONDS = 2
 
 
+class InvalidSubtitleFileError(ValueError):
+    pass
+
+
 def parse_srt_text(content: str) -> tuple[list[srt.Subtitle], list[SubtitleLine]]:
     subtitles = list(srt.parse(content))
     lines = [
@@ -25,6 +31,16 @@ def parse_srt_text(content: str) -> tuple[list[srt.Subtitle], list[SubtitleLine]
         )
         for index, sub in enumerate(subtitles)
     ]
+    return subtitles, lines
+
+
+def parse_uploaded_srt(content: str, filename: str) -> tuple[list[srt.Subtitle], list[SubtitleLine]]:
+    try:
+        subtitles, lines = parse_srt_text(content)
+    except (srt.SRTParseError, ValueError, OverflowError) as exc:
+        raise InvalidSubtitleFileError(f'Could not read "{filename}" as an SRT subtitle file.') from exc
+    if not lines:
+        raise InvalidSubtitleFileError(f'"{filename}" contains no subtitle cues.')
     return subtitles, lines
 
 
@@ -45,19 +61,70 @@ def compose_translated_srt(subtitles: list[srt.Subtitle], translated_lines: Iter
                 proprietary=sub.proprietary,
             )
         )
-    if new_subtitles:
-        last_end = max(sub.end for sub in new_subtitles)
+    return _compose_with_disclosure(new_subtitles)
+
+
+def align_review_subtitle_positions(
+    source_lines: list[SubtitleLine], translated_lines: list[SubtitleLine],
+) -> list[SubtitleLine]:
+    """Recover omitted or extra cues when exact timing gives unambiguous matches."""
+    source_positions: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for line in source_lines:
+        source_positions[line.start_time, line.end_time].append(line.position)
+    translated_counts = Counter((line.start_time, line.end_time) for line in translated_lines)
+    shared_windows = source_positions.keys() & translated_counts.keys()
+    if any(len(source_positions[window]) != translated_counts[window] for window in shared_windows):
+        # Cues with the same window are only distinguishable by their ordering.
+        return translated_lines
+    if source_positions.keys() - translated_counts.keys() and translated_counts.keys() - source_positions.keys():
+        # Timing differences on both sides may be retiming in an index-aligned file.
+        return translated_lines
+
+    positions_by_window = {window: iter(items) for window, items in source_positions.items()}
+    extra_positions = count(max((line.position for line in source_lines), default=-1) + 1)
+    aligned = []
+    for line in translated_lines:
+        window = (line.start_time, line.end_time)
+        position = next(positions_by_window.get(window, extra_positions))
+        aligned.append(line if position == line.position else line.model_copy(update={"position": position}))
+    return aligned
+
+
+def compose_review_srt(
+    source_lines: list[SubtitleLine], translated_lines: list[SubtitleLine], cue_properties: dict[int, str],
+) -> str:
+    source_by_position = {line.position: line for line in source_lines}
+    subtitles: list[srt.Subtitle] = []
+    for line in translated_lines:
+        timing = line if line.start_time and line.end_time else source_by_position.get(line.position)
+        if timing is None:
+            continue
+        subtitles.append(
+            srt.Subtitle(
+                index=line.position + 1,
+                start=srt.srt_timestamp_to_timedelta(timing.start_time),
+                end=srt.srt_timestamp_to_timedelta(timing.end_time),
+                content=line.text,
+                proprietary=cue_properties.get(line.position, ""),
+            )
+        )
+    return _compose_with_disclosure(subtitles)
+
+
+def _compose_with_disclosure(subtitles: list[srt.Subtitle]) -> str:
+    if subtitles:
+        last_end = max(sub.end for sub in subtitles)
         disclosure_start = last_end + timedelta(seconds=AI_DISCLOSURE_DELAY_SECONDS)
         disclosure_end = disclosure_start + timedelta(seconds=AI_DISCLOSURE_DURATION_SECONDS)
-        new_subtitles.append(
+        subtitles.append(
             srt.Subtitle(
-                index=len(new_subtitles) + 1,
+                index=len(subtitles) + 1,
                 start=disclosure_start,
                 end=disclosure_end,
                 content=AI_DISCLOSURE_TEXT,
             )
         )
-    return srt.compose(new_subtitles)
+    return srt.compose(subtitles)
 
 
 def strip_ai_disclosure_line(lines: list[SubtitleLine]) -> list[SubtitleLine]:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -351,6 +352,10 @@ class TranslationStopRequested(RuntimeError):
     pass
 
 
+class ReviewPauseRequested(RuntimeError):
+    pass
+
+
 def _timeout_guidance(seconds: int) -> str:
     return (
         f"Model request timed out after {seconds}s. "
@@ -576,11 +581,13 @@ def _extract_json_blob(text: str) -> dict[str, Any]:
         raise ValueError(message) from exc
 
 
-def _translation_item_text(item: dict[str, Any]) -> str:
+def _translation_item_text(item: dict[str, Any], *, allow_unknown_key: bool = True) -> str:
     for key in ("text", "translation", "translated_text", "translated", "value", ""):
         value = item.get(key)
         if isinstance(value, str) and value.strip():
             return value
+    if not allow_unknown_key:
+        return ""
     candidates = [
         value
         for key, value in item.items()
@@ -620,13 +627,17 @@ def _translation_items(
 
 def _single_translation_text(data: dict[str, Any], position: int) -> str:
     """Read a single revision from top-level or collection-shaped model JSON."""
-    direct = _translation_item_text(data)
+    direct = _translation_item_text(data, allow_unknown_key=False)
     if direct:
         return direct
     items = _translation_items(data, [position])
     if len(items) == 1 and isinstance(items[0], dict):
-        return _translation_item_text(items[0])
-    return ""
+        item = items[0]
+        if _model_position(item.get("position")) == position:
+            return _translation_item_text(item)
+    if any(key in data for key in ("translations", "lines", "items")):
+        return ""
+    return _translation_item_text(data)
 
 
 def _clean_subtitle_block_text(value: str) -> str:
@@ -1212,50 +1223,78 @@ def _unchanged_adjudication_schema(max_items: int) -> dict[str, Any]:
     }
 
 
-def merge_session_context(current: SessionContext | None, update: dict[str, Any]) -> SessionContext:
+def _model_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _model_position(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    if isinstance(value, float) and not value.is_integer():
+        return None
+    if isinstance(value, str) and not re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        return None
+    try:
+        return int(value)
+    except (ValueError, OverflowError):
+        return None
+
+
+def merge_session_context(current: SessionContext | None, update: Any) -> SessionContext:
     base = current.model_dump() if current else SessionContext().model_dump()
+    updates = update if isinstance(update, dict) else {}
 
     for scalar_key in ("premise", "tone", "scene_context"):
-        value = (update or {}).get(scalar_key)
+        value = updates.get(scalar_key)
         if isinstance(value, str) and value.strip():
             base[scalar_key] = _sanitize_context_scalar(value)
 
     for list_key in ("style_notes", "unresolved_ambiguities"):
-        values = (update or {}).get(list_key) or []
         merged: list[str] = list(base.get(list_key, []))
-        for item in values:
+        for item in _model_list(updates.get(list_key)):
             if isinstance(item, str) and item.strip() and item.strip() not in merged:
                 merged.append(item.strip())
         base[list_key] = merged[:12]
 
     characters_by_name = {item["name"].strip().lower(): item for item in base.get("characters", []) if item.get("name")}
-    for item in (update or {}).get("characters") or []:
-        name = str(item.get("name", "")).strip()
-        if not name:
+    for item in _model_list(updates.get("characters")):
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if not isinstance(name, str) or not (name := name.strip()):
             continue
         key = name.lower()
         existing = characters_by_name.get(key, {"name": name, "role": "", "aliases": [], "gender": "unknown"})
-        role = str(item.get("role", "")).strip()
-        if role:
-            existing["role"] = role
-        aliases = [alias.strip() for alias in item.get("aliases", []) if isinstance(alias, str) and alias.strip()]
+        role = item.get("role")
+        if isinstance(role, str) and role.strip():
+            existing["role"] = role.strip()
+        aliases = [alias.strip() for alias in _model_list(item.get("aliases")) if isinstance(alias, str) and alias.strip()]
         existing["aliases"] = list(dict.fromkeys([*existing.get("aliases", []), *aliases]))[:8]
-        gender = str(item.get("gender", "unknown")).strip().lower()
-        if gender in {"f", "m", "neutral", "unknown"}:
+        gender = item.get("gender")
+        if isinstance(gender, str) and (gender := gender.strip().lower()) in {"f", "m", "neutral", "unknown"}:
             existing["gender"] = gender
         characters_by_name[key] = existing
     base["characters"] = list(characters_by_name.values())[:16]
 
     glossary_by_term = {item["term"].strip().lower(): item for item in base.get("glossary", []) if item.get("term")}
-    for item in (update or {}).get("glossary") or []:
-        term = str(item.get("term", "")).strip()
-        if not term:
+    for item in _model_list(updates.get("glossary")):
+        if not isinstance(item, dict):
             continue
-        glossary_by_term[term.lower()] = {
-            "term": term,
-            "meaning": str(item.get("meaning", "")).strip(),
-            "keep": bool(item.get("keep", True)),
-        }
+        term = item.get("term")
+        if not isinstance(term, str) or not (term := term.strip()):
+            continue
+        key = term.lower()
+        existing = glossary_by_term.get(key, {"term": term, "meaning": "", "keep": True})
+        existing["term"] = term
+        meaning = item.get("meaning")
+        if isinstance(meaning, str):
+            existing["meaning"] = meaning.strip()
+        keep = item.get("keep")
+        if isinstance(keep, str) and (keep := keep.strip().lower()) in {"true", "false"}:
+            keep = keep == "true"
+        if isinstance(keep, bool):
+            existing["keep"] = keep
+        glossary_by_term[key] = existing
     base["glossary"] = list(glossary_by_term.values())[:24]
 
     context = SessionContext(**base)
@@ -1472,6 +1511,8 @@ def _sequence_drift_positions(
 
     for start in range(0, len(paired) - window_size + 1):
         end = start + window_size
+        if paired[end - 1][0].position - paired[start][0].position != window_size - 1:
+            continue
         local_ratios = [
             target_lengths[index] / source_lengths[index]
             for index in range(start, end)
@@ -2319,30 +2360,27 @@ class OpenAICompatibleTranslator:
         source_lines: list[SubtitleLine],
         translated_lines: list[SubtitleLine],
         log_event: LogEvent | None = None,
+        should_pause: StopCheck | None = None,
     ) -> tuple[list[SubtitleValidationIssue], JobValidationStats]:
         issues: list[SubtitleValidationIssue] = []
         stats = JobValidationStats()
+        source_positions = {line.position for line in source_lines}
+        translated_by_position = {line.position: line for line in translated_lines}
+        missing = [line for line in source_lines if line.position not in translated_by_position]
+        extra = [line for line in translated_lines if line.position not in source_positions]
+        stats.error_subtitles = len(missing) + len(extra)
 
-        if len(source_lines) != len(translated_lines):
-            missing_count = abs(len(source_lines) - len(translated_lines))
-            stats.error_subtitles += missing_count
-            if log_event:
-                log_event(
-                    "error",
-                    f"Source and translated files have different subtitle counts: {len(source_lines)} vs {len(translated_lines)}",
-                )
+        if stats.error_subtitles and log_event:
+            log_event("error", f"Unpaired subtitle cues: {len(missing)} missing translations, {len(extra)} extra translations")
 
-        paired_count = min(len(source_lines), len(translated_lines))
-        if paired_count == 0:
-            return issues, stats
-
-        source_batches = chunk_lines(source_lines[:paired_count], settings.batch_size)
-        translated_batches = chunk_lines(translated_lines[:paired_count], settings.batch_size)
-
-        for batch_number, (source_batch, translated_batch) in enumerate(
-            zip(source_batches, translated_batches, strict=False),
-            start=1,
-        ):
+        for batch_number, batch in enumerate(chunk_lines(source_lines, settings.batch_size), start=1):
+            await asyncio.sleep(0)
+            if should_pause and should_pause():
+                raise ReviewPauseRequested
+            source_batch = [line for line in batch if line.position in translated_by_position]
+            if not source_batch:
+                continue
+            translated_batch = [translated_by_position[line.position] for line in source_batch]
             validation = _validate_translated_batch(settings, source_batch, translated_batch)
             flagged_positions = _flagged_positions(validation, source_batch, settings)
             if not flagged_positions:
@@ -2353,19 +2391,20 @@ class OpenAICompatibleTranslator:
 
             stats.suspicious_subtitles += len(flagged_positions)
             notes = _validation_notes(validation, settings, flagged_positions)
-            translated_by_position = {line.position: line.text for line in translated_batch}
             source_by_position = {line.position: line.text for line in source_batch}
             for position in flagged_positions:
+                source_text = source_by_position[position]
+                translated_text = translated_by_position[position].text
                 issues.append(
                     SubtitleValidationIssue(
                         position=position,
                         status="suspect",
-                        source_text=source_by_position.get(position, ""),
-                        translated_text=translated_by_position.get(position, ""),
+                        source_text=source_text,
+                        translated_text=translated_text,
                         reason_codes=_reason_codes_for_line(
                             settings,
-                            source_by_position.get(position, ""),
-                            translated_by_position.get(position, ""),
+                            source_text,
+                            translated_text,
                             validation,
                             position=position,
                             status="suspect",
@@ -2380,30 +2419,28 @@ class OpenAICompatibleTranslator:
                     f"Batch {batch_number} flagged {len(flagged_positions)} suspect subtitle(s): positions {flagged_positions[:8]}",
                 )
 
-        if len(source_lines) > paired_count:
-            for source_line in source_lines[paired_count:]:
-                issues.append(
-                    SubtitleValidationIssue(
-                        position=source_line.position,
-                        status="error",
-                        source_text=source_line.text,
-                        translated_text="",
-                        reason_codes=["missing_output"],
-                        notes=["Missing translated subtitle for this source line."],
-                    )
+        for source_line in missing:
+            issues.append(
+                SubtitleValidationIssue(
+                    position=source_line.position,
+                    status="error",
+                    source_text=source_line.text,
+                    translated_text="",
+                    reason_codes=["missing_output"],
+                    notes=["Missing translated subtitle for this source line."],
                 )
-        elif len(translated_lines) > paired_count:
-            for translated_line in translated_lines[paired_count:]:
-                issues.append(
-                    SubtitleValidationIssue(
-                        position=translated_line.position,
-                        status="error",
-                        source_text="",
-                        translated_text=translated_line.text,
-                        reason_codes=["extra_output"],
-                        notes=["Translated file has extra subtitle lines beyond the source file."],
-                    )
+            )
+        for translated_line in extra:
+            issues.append(
+                SubtitleValidationIssue(
+                    position=translated_line.position,
+                    status="error",
+                    source_text="",
+                    translated_text=translated_line.text,
+                    reason_codes=["extra_output"],
+                    notes=["Translated cue has no matching source subtitle line."],
                 )
+            )
 
         return issues, stats
 
@@ -2533,21 +2570,26 @@ class OpenAICompatibleTranslator:
         )
         expected_positions = {line.position for line in batch_lines}
         translated_by_position: dict[int, SubtitleLine] = {}
+        seen_positions: set[int] = set()
         duplicate_positions: set[int] = set()
         unexpected_positions: set[int] = set()
+        invalid_positions = 0
         ordered_expected_positions = [line.position for line in batch_lines]
         for item in _translation_items(data, ordered_expected_positions):
-            if not isinstance(item, dict) or "position" not in item:
+            position = _model_position(item.get("position")) if isinstance(item, dict) else None
+            if position is None:
+                invalid_positions += 1
                 continue
-            position = int(item["position"])
             if position not in expected_positions:
                 unexpected_positions.add(position)
                 continue
+            if position in seen_positions:
+                duplicate_positions.add(position)
+                continue
+            seen_positions.add(position)
             translated_text = _translation_item_text(item)
             if not translated_text:
                 continue
-            if position in translated_by_position:
-                duplicate_positions.add(position)
             translated_by_position[position] = SubtitleLine(
                 position=position,
                 text=restore_subtitle_formatting(
@@ -2558,7 +2600,7 @@ class OpenAICompatibleTranslator:
         for position in duplicate_positions:
             translated_by_position.pop(position, None)
         missing_positions = sorted(expected_positions - translated_by_position.keys())
-        if log_event and (missing_positions or duplicate_positions or unexpected_positions):
+        if log_event and (missing_positions or duplicate_positions or unexpected_positions or invalid_positions):
             details = []
             if missing_positions:
                 details.append(f"missing positions {missing_positions[:12]}")
@@ -2566,6 +2608,8 @@ class OpenAICompatibleTranslator:
                 details.append(f"duplicate positions {sorted(duplicate_positions)[:12]}")
             if unexpected_positions:
                 details.append(f"unexpected positions {sorted(unexpected_positions)[:12]}")
+            if invalid_positions:
+                details.append(f"invalid position values: {invalid_positions}")
             log_event("warn", "Malformed translation structure: " + "; ".join(details))
         ordered = [
             translated_by_position.get(line.position, SubtitleLine(position=line.position, text=""))
@@ -2578,7 +2622,7 @@ class OpenAICompatibleTranslator:
         )
         visual_doubts: list[VisualDoubt] = []
         if allow_visual_doubts:
-            for item in data.get("visual_doubts") or []:
+            for item in _model_list(data.get("visual_doubts")):
                 try:
                     position = int(item.get("position"))
                     source = source_by_position.get(position)

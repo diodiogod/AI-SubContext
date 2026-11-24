@@ -162,6 +162,7 @@ class BatchContextSnapshot(BaseModel):
     start_position: int
     end_position: int
     input_context: SessionContext | None = None
+    input_context_edited: bool = False
     output_context: SessionContext | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -209,6 +210,7 @@ class TranslationJob(BaseModel):
     original_srt: str
     original_lines: list[SubtitleLine]
     translated_lines: list[SubtitleLine] = Field(default_factory=list)
+    review_cue_properties: dict[int, str] | None = None
     reference_tracks: list[ReferenceSubtitleTrack] = Field(default_factory=list)
     reference_uploads: list[StoredReferenceUpload] = Field(default_factory=list)
     video_filename: str = ""

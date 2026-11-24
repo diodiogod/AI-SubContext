@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+from codecs import BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlencode, urlparse
@@ -15,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from app.config import TranslationSettings
-from app.job_manager import DuplicateActiveJobError, VisualContextReuseError, job_manager
+from app.job_manager import DuplicateActiveJobError, LineRetranslationSupersededError, VisualContextReuseError, job_manager
 from app.models import (
     CreateJobResponse,
     GenerateContextResponse,
@@ -32,6 +33,7 @@ from app.models import (
     UpdateTranslatedLineRequest,
     UpdateContextRequest,
 )
+from app.srt_utils import InvalidSubtitleFileError
 from app.version import __version__
 
 
@@ -482,6 +484,17 @@ async def get_vision_frame(job_id: str, frame_id: str) -> FileResponse:
     )
 
 
+async def _read_subtitle_upload(upload: UploadFile) -> str:
+    content = await upload.read()
+    if content.startswith((BOM_UTF32_LE, BOM_UTF32_BE)):
+        encoding = "utf-32"
+    elif content.startswith((BOM_UTF16_LE, BOM_UTF16_BE)):
+        encoding = "utf-16"
+    else:
+        encoding = "utf-8-sig"
+    return content.decode(encoding, errors="replace")
+
+
 async def _read_reference_sources(
     reference_files: list[UploadFile] | None,
     reference_languages: list[str] | None,
@@ -503,7 +516,7 @@ async def _read_reference_sources(
             {
                 "filename": upload.filename,
                 "language": language,
-                "content": (await upload.read()).decode("utf-8-sig", errors="replace"),
+                "content": await _read_subtitle_upload(upload),
             }
         )
     return references
@@ -523,7 +536,7 @@ async def _save_video_upload(upload: UploadFile) -> str:
         with destination.open("wb") as output:
             while chunk := await upload.read(1024 * 1024):
                 output.write(chunk)
-    except Exception:
+    except (asyncio.CancelledError, Exception):
         destination.unlink(missing_ok=True)
         raise
     if not destination.is_file() or destination.stat().st_size == 0:
@@ -717,7 +730,7 @@ async def create_job(
 ) -> CreateJobResponse:
     if not file.filename.lower().endswith(".srt"):
         raise HTTPException(status_code=400, detail="Only .srt files are supported")
-    content = (await file.read()).decode("utf-8-sig", errors="replace")
+    content = await _read_subtitle_upload(file)
     try:
         settings = TranslationSettings(
             base_url=base_url,
@@ -794,7 +807,7 @@ async def create_job(
                 f"at batch {exc.job.current_batch}/{exc.job.total_batches or '?'}."
             ),
         ) from exc
-    except VisualContextReuseError as exc:
+    except (InvalidSubtitleFileError, VisualContextReuseError) as exc:
         if video_path and video_managed:
             Path(video_path).unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -835,8 +848,8 @@ async def create_review_job(
     if not source_file.filename.lower().endswith(".srt") or not translated_file.filename.lower().endswith(".srt"):
         raise HTTPException(status_code=400, detail="Only .srt files are supported")
 
-    source_content = (await source_file.read()).decode("utf-8-sig", errors="replace")
-    translated_content = (await translated_file.read()).decode("utf-8-sig", errors="replace")
+    source_content = await _read_subtitle_upload(source_file)
+    translated_content = await _read_subtitle_upload(translated_file)
     try:
         settings = TranslationSettings(
             base_url=base_url,
@@ -864,15 +877,18 @@ async def create_review_job(
         raise HTTPException(status_code=400, detail=exc.errors()) from exc
 
     reference_sources = await _read_reference_sources(reference_files, reference_languages)
-    job = job_manager.create_review_job(
-        source_filename=source_file.filename,
-        translated_filename=translated_file.filename,
-        title=title,
-        source_srt=source_content,
-        translated_srt=translated_content,
-        settings=settings,
-        reference_sources=reference_sources,
-    )
+    try:
+        job = job_manager.create_review_job(
+            source_filename=source_file.filename,
+            translated_filename=translated_file.filename,
+            title=title,
+            source_srt=source_content,
+            translated_srt=translated_content,
+            settings=settings,
+            reference_sources=reference_sources,
+        )
+    except InvalidSubtitleFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return CreateJobResponse(job_id=job.id)
 
 
@@ -898,9 +914,11 @@ async def pause_job(job_id: str) -> dict[str, str]:
 
 @app.post("/api/jobs/{job_id}/resume")
 async def resume_job(job_id: str, request: ResumeJobRequest | None = None) -> dict[str, str]:
-    if request and request.runtime_settings:
-        job_manager.update_runtime_settings(job_id, request.runtime_settings)
-    if not job_manager.resume(job_id):
+    try:
+        resumed = job_manager.resume(job_id, request.runtime_settings if request else None)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=exc.errors(include_context=False, include_input=False)) from exc
+    if not resumed:
         raise HTTPException(status_code=409, detail="Job cannot be resumed")
     return {"status": JobStatus.QUEUED.value, "message": "Job resumed"}
 
@@ -995,7 +1013,10 @@ async def retranslate_line(
     request: RetranslateLineRequest,
     view: Literal["full", "review"] = "full",
 ) -> dict:
-    result = await job_manager.request_line_retranslation(job_id, position, request.extra_instruction)
+    try:
+        result = await job_manager.request_line_retranslation(job_id, position, request.extra_instruction)
+    except LineRetranslationSupersededError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not result:
         raise HTTPException(status_code=404, detail="Translated subtitle line not found")
     job, queued = result

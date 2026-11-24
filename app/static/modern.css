@@ -213,7 +213,7 @@ body.modern-ui .hero { display: none; }
 }
 .modern-topbar > div:first-child { min-width: 0; flex: 1 1 auto; }
 .modern-view-tabs { flex: 0 0 auto; }
-.modern-topbar h1 { margin: 2px 0 0; font-size: 1.65rem; letter-spacing: -0.025em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modern-topbar h1 { max-width: 720px; margin: 2px 0 0; font-size: 1.65rem; letter-spacing: -0.025em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modern-kicker {
   color: var(--modern-muted);
   font: 0.68rem "IBM Plex Mono", monospace;
@@ -932,7 +932,7 @@ body.modern-ui[data-modern-theme="light"] .video-source-badge {
 @media (max-width: 1100px) {
   body.modern-ui { grid-template-columns: 68px minmax(0, 1fr); }
   .modern-ui .console-shell { width: 100%; padding-inline: 14px; }
-  .modern-sidebar { padding-inline: 8px; }
+  .modern-ui .modern-sidebar { padding-inline: 8px; }
   .modern-brand { padding-inline: 5px; font-size: 0; }
   .modern-brand span { font-size: 1.05rem; }
   .modern-sidebar :is(button, a) { font-size: 0; justify-content: center; padding: 0; }
@@ -943,21 +943,35 @@ body.modern-ui[data-modern-theme="light"] .video-source-badge {
   .modern-ui .session-card > :is(.scene, .tile, .context-section) { grid-column: 1; grid-row: auto; }
 }
 
+@media (max-width: 720px) {
+  .modern-ui .modern-topbar {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    padding-top: 14px;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+  .modern-ui .modern-topbar h1 { font-size: 1.35rem; }
+  .modern-ui .modern-view-tabs {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 0;
+  }
+  .modern-ui .modern-view-tabs button {
+    min-width: 0;
+    min-height: 50px;
+    padding: 6px 2px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    font-size: .72rem;
+  }
+}
+
 /* Overview composition: a desktop workspace rather than a stacked report. */
 .modern-ui[data-modern-view="overview"] .console-shell {
   max-width: none;
-  padding: 0 30px 36px;
-}
-.modern-ui[data-modern-view="overview"] .modern-topbar {
-  min-height: 96px;
-  margin-bottom: 24px;
-}
-.modern-ui[data-modern-view="overview"] .modern-topbar h1 {
-  max-width: 720px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 1.65rem;
 }
 .modern-ui[data-modern-view="overview"] #active-job-card .context-card {
   gap: 20px;
@@ -2379,11 +2393,6 @@ body.modern-ui[data-modern-view="setup"] .modern-connection-statuses .job-meta[d
   .modern-supporting-grid > [data-context-section],
   .modern-supporting-grid:has(> [data-context-section="style"]) > [data-context-section="glossary"] { grid-column: auto; grid-row: auto; }
 }
-@media (max-width: 480px) {
-  .modern-cast-panel .grid-characters { grid-template-columns: 1fr; }
-  .modern-cast-panel .grid-characters .tile-fixed { height: auto; min-height: 160px; }
-}
-
 .modern-settings-advanced { margin-top: 16px; border: 1px solid var(--modern-line); border-radius: 8px; }
 .modern-settings-advanced > summary { padding: 14px 16px; cursor: pointer; font-weight: 500; }
 .modern-settings-advanced > dl { padding: 0 14px 14px; }
@@ -2430,4 +2439,24 @@ body.modern-ui[data-modern-theme="light"] .modern-cast-panel .chip-row::after {
   .modern-settings-intro { flex-direction: column; align-items: start; gap: 10px; }
   .modern-settings-card dl { grid-template-columns: 1fr; }
   .modern-settings-card { padding: 16px; }
+}
+
+/* Complete character sheets in a stable right-hand panel, without inner scrolling. */
+.modern-cast-panel { max-height: none; overflow: visible; }
+.modern-cast-panel > .context-section { flex: initial; padding-right: 0; overflow: visible; }
+.modern-cast-panel .grid-characters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.modern-cast-panel:has(.modern-cast-pager) .grid-characters { min-height: 346px; align-content: start; }
+.modern-cast-panel .grid-characters .tile-fixed { height: 168px; min-height: 168px; padding: 12px; }
+.modern-cast-panel .tile-copy { -webkit-line-clamp: 2; }
+.modern-cast-panel .tile-fixed::before { width: 105px; height: 115px; }
+.modern-cast-pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 10px; }
+.modern-cast-pager > span { min-width: 64px; text-align: center; color: var(--modern-muted); font-size: .72rem; }
+.modern-ui .modern-cast-page-button { padding: 0; width: 28px; min-height: 28px; font-size: 1.15rem; }
+@media (max-width: 480px) {
+  .modern-cast-panel .grid-characters { grid-template-columns: minmax(0, 1fr); }
+  .modern-cast-panel .grid-characters .tile-fixed { height: auto; min-height: 160px; }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .modern-cast-panel .tile-fixed { transition: transform 170ms ease, border-color 170ms ease, background 170ms ease; }
+  .modern-cast-panel .tile-fixed:hover { transform: translateY(-2px); }
 }

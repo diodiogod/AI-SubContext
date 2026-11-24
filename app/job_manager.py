@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import time
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,13 +32,17 @@ from app.models import (
 )
 from app.srt_utils import (
     align_reference_track,
+    align_review_subtitle_positions,
     chunk_lines,
+    compose_review_srt,
     compose_translated_srt,
     parse_srt_text,
+    parse_uploaded_srt,
     strip_ai_disclosure_line,
 )
 from app.translator import (
     OpenAICompatibleTranslator,
+    ReviewPauseRequested,
     TranslationStopRequested,
     _line_looks_untranslated,
     _looks_like_ambiguous_unchanged_fragment,
@@ -54,6 +59,10 @@ class DuplicateActiveJobError(RuntimeError):
 
 
 class VisualContextReuseError(RuntimeError):
+    pass
+
+
+class LineRetranslationSupersededError(RuntimeError):
     pass
 
 
@@ -90,12 +99,17 @@ class JobManager:
         }
 
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile("w", delete=False, dir=self.state_file.parent, encoding="utf-8") as tmp:
-            json.dump(payload, tmp, ensure_ascii=False, indent=2)
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            temp_path = Path(tmp.name)
-        temp_path.replace(self.state_file)
+        temp_path = None
+        try:
+            with NamedTemporaryFile("w", delete=False, dir=self.state_file.parent, encoding="utf-8") as tmp:
+                temp_path = Path(tmp.name)
+                json.dump(payload, tmp, ensure_ascii=False, indent=2)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            temp_path.replace(self.state_file)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
     def _recover_job_after_restart(self, job: TranslationJob) -> TranslationJob:
         retained_issues: list[SubtitleValidationIssue] = []
@@ -121,10 +135,12 @@ class JobManager:
             if frame.status == "pending":
                 frame.status = "failed"
         if job.status in {JobStatus.PROCESSING, JobStatus.QUEUED}:
-            job.status = JobStatus.PAUSED
+            if job.stop_requested:
+                self._mark_job_stopped(job)
+            else:
+                job.status = JobStatus.PAUSED
+                job.message = "Recovered after restart; resume to continue"
             job.pause_requested = False
-            job.stop_requested = False
-            job.message = "Recovered after restart; resume to continue"
             job.task_name = None
         elif job.status == JobStatus.PAUSED:
             job.message = job.message or "Paused and ready to resume"
@@ -237,14 +253,23 @@ class JobManager:
         if save:
             self._save_state()
 
-    def _apply_validation_stats(self, job: TranslationJob, stats) -> None:
-        job.validation_stats.suspicious_subtitles += int(getattr(stats, "suspicious_count", 0) or 0)
-        job.validation_stats.auto_fixed_subtitles += int(getattr(stats, "fixed_count", 0) or 0)
+    def _apply_validation_stats(self, job: TranslationJob, stats, manual_positions: set[int]) -> None:
+        issues = list(getattr(stats, "issues", []) or [])
+        skipped = Counter(issue.status for issue in issues if issue.position in manual_positions)
+        job.validation_stats.suspicious_subtitles += max(0, int(getattr(stats, "suspicious_count", 0) or 0) - skipped["suspect"])
+        job.validation_stats.auto_fixed_subtitles += max(0, int(getattr(stats, "fixed_count", 0) or 0) - skipped["auto_fixed"])
         job.validation_stats.manual_fixed_subtitles += int(getattr(stats, "manual_fixed_count", 0) or 0)
-        job.validation_stats.error_subtitles += int(getattr(stats, "error_count", 0) or 0)
+        job.validation_stats.error_subtitles += max(0, int(getattr(stats, "error_count", 0) or 0) - skipped["error"])
         job.validation_stats.retried_batches += int(getattr(stats, "retried_batches", 0) or 0)
         job.validation_stats.split_batches += int(getattr(stats, "split_batches", 0) or 0)
-        self._merge_validation_issues(job, list(getattr(stats, "issues", []) or []))
+        self._merge_validation_issues(job, [issue for issue in issues if issue.position not in manual_positions])
+
+    def _merge_batch_lines(self, job: TranslationJob, lines: list[SubtitleLine]) -> set[int]:
+        manual_positions = {issue.position for issue in job.validation_issues if issue.status == "manual_fixed"}
+        translated_by_position = {line.position: line for line in job.translated_lines}
+        translated_by_position.update((line.position, line) for line in lines if line.position not in manual_positions)
+        job.translated_lines = [translated_by_position[position] for position in sorted(translated_by_position)]
+        return manual_positions
 
     async def _apply_adaptive_vision(
         self,
@@ -684,6 +709,14 @@ class JobManager:
                 return line
         return None
 
+    def _store_translated_line(self, job: TranslationJob, line: SubtitleLine) -> None:
+        for index, existing in enumerate(job.translated_lines):
+            if existing.position == line.position:
+                job.translated_lines[index] = line
+                return
+        job.translated_lines.append(line)
+        job.translated_lines.sort(key=lambda item: item.position)
+
     def _build_reference_tracks(
         self,
         primary_lines: list[SubtitleLine],
@@ -694,9 +727,9 @@ class JobManager:
             language = str(source.get("language") or "").strip()
             content = str(source.get("content") or "")
             filename = str(source.get("filename") or "reference.srt").strip() or "reference.srt"
-            if not language or not content:
+            if not language:
                 continue
-            _, reference_lines = parse_srt_text(content)
+            _, reference_lines = parse_uploaded_srt(content, filename)
             tracks.append(
                 align_reference_track(
                     primary_lines,
@@ -763,14 +796,19 @@ class JobManager:
     ) -> None:
         if not batch_lines:
             return
+        existing = {item.batch_index: item for item in job.batch_context_snapshots}
+        previous = existing.get(batch_index)
+        input_context_edited = previous is not None and previous.input_context_edited
+        if input_context_edited:
+            input_context = previous.input_context
         snapshot = BatchContextSnapshot(
             batch_index=batch_index,
             start_position=batch_lines[0].position,
             end_position=batch_lines[-1].position,
             input_context=deepcopy(input_context) if input_context else None,
+            input_context_edited=input_context_edited,
             output_context=deepcopy(output_context) if output_context else None,
         )
-        existing = {item.batch_index: item for item in job.batch_context_snapshots}
         existing[batch_index] = snapshot
         job.batch_context_snapshots = [existing[index] for index in sorted(existing)]
 
@@ -869,6 +907,9 @@ class JobManager:
             if candidate.position == position:
                 issue = candidate
                 break
+        previous_status = issue.status if issue is not None else None
+        if position in job.active_batch_positions and previous_status != "manual_fixed":
+            previous_status = None  # Provisional findings are counted when the batch finishes.
         if issue is None:
             source_line = self._line_by_position(job.original_lines, position)
             issue = SubtitleValidationIssue(
@@ -880,7 +921,6 @@ class JobManager:
             job.validation_issues.append(issue)
             job.validation_issues.sort(key=lambda item: item.position)
 
-        previous_status = issue.status
         if previous_status == "suspect" and job.validation_stats.suspicious_subtitles > 0:
             job.validation_stats.suspicious_subtitles -= 1
         if previous_status == "error" and job.validation_stats.error_subtitles > 0:
@@ -890,11 +930,13 @@ class JobManager:
         if previous_status == "manual_fixed" and job.validation_stats.manual_fixed_subtitles > 0:
             job.validation_stats.manual_fixed_subtitles -= 1
 
+        merged_notes = self._notes_with_previous_context(issue, status, notes)
         issue.status = status
         issue.translated_text = translated_text
         issue.reason_codes = list(reason_codes or [])
-        issue.notes = self._notes_with_previous_context(issue, status, notes)
-        issue.batch_index = batch_index
+        issue.notes = merged_notes
+        if batch_index is not None:
+            issue.batch_index = batch_index
 
         if status == "suspect":
             job.validation_stats.suspicious_subtitles += 1
@@ -908,6 +950,18 @@ class JobManager:
         return issue
 
     def _refresh_translated_srt(self, job: TranslationJob) -> None:
+        if job.job_kind == "review":
+            if job.review_cue_properties is None:
+                # Older jobs only stored these attributes in their last SRT.
+                subtitles, stored_lines = parse_srt_text(job.translated_srt or "")
+                positions = align_review_subtitle_positions(job.translated_lines, strip_ai_disclosure_line(stored_lines))
+                job.review_cue_properties = {
+                    line.position: subtitle.proprietary
+                    for line, subtitle in zip(positions, subtitles)
+                    if subtitle.proprietary
+                }
+            job.translated_srt = compose_review_srt(job.original_lines, job.translated_lines, job.review_cue_properties)
+            return
         subtitles, _ = parse_srt_text(job.original_srt)
         job.translated_srt = compose_translated_srt(subtitles, job.translated_lines)
 
@@ -939,6 +993,7 @@ class JobManager:
             job.batch_context_snapshots.sort(key=lambda item: item.batch_index)
 
         target.input_context = deepcopy(context)
+        target.input_context_edited = True
         job.message = f"Batch {batch_index} snapshot updated"
         self._append_log(job, "info", f"Updated saved context snapshot for batch {batch_index}", batch_index=batch_index, save=False)
         self._save_state()
@@ -996,14 +1051,12 @@ class JobManager:
 
         target = self._line_by_position(job.translated_lines, position)
         if target is None:
-            source_line = self._line_by_position(job.original_lines, position)
-            if source_line is None:
+            target = self._line_by_position(job.original_lines, position)
+            if target is None:
                 return None
-            target = SubtitleLine(position=position, text="")
-            job.translated_lines.append(target)
-            job.translated_lines.sort(key=lambda item: item.position)
 
-        target.text = text
+        self._store_translated_line(job, target.model_copy(update={"text": text}))
+        job.pending_retranslations = [request for request in job.pending_retranslations if request.position != position]
         self._refresh_translated_srt(job)
         if resolution_mode == "resolve":
             notes = ["Confirmed as correct from the review panel."]
@@ -1045,27 +1098,18 @@ class JobManager:
         job = self.jobs.get(job_id)
         if not job:
             return None
-        source_line = self._line_by_position(job.original_lines, position)
-        if source_line is None:
+        if self._line_by_position(job.original_lines, position) is None:
             return None
-        target = self._line_by_position(job.translated_lines, position)
-        if target is None:
-            target = SubtitleLine(position=position, text="")
-            job.translated_lines.append(target)
-            job.translated_lines.sort(key=lambda item: item.position)
 
         normalized_instruction = extra_instruction.strip()
         if job.status in {JobStatus.PROCESSING, JobStatus.QUEUED}:
-            replaced = False
-            for request in job.pending_retranslations:
+            pending = QueuedLineRetranslation(position=position, extra_instruction=normalized_instruction)
+            for index, request in enumerate(job.pending_retranslations):
                 if request.position == position:
-                    request.extra_instruction = normalized_instruction
-                    replaced = True
+                    job.pending_retranslations[index] = pending
                     break
-            if not replaced:
-                job.pending_retranslations.append(
-                    QueuedLineRetranslation(position=position, extra_instruction=normalized_instruction)
-                )
+            else:
+                job.pending_retranslations.append(pending)
             self._append_log(
                 job,
                 "info",
@@ -1077,8 +1121,10 @@ class JobManager:
             self._save_state()
             return job, True
 
-        await self._run_line_retranslation(job, position, normalized_instruction, trigger="manual")
+        applied = await self._run_line_retranslation(job, position, normalized_instruction, trigger="manual")
         self._save_state()
+        if not applied:
+            raise LineRetranslationSupersededError("The subtitle changed while retranslation was running.")
         return job, False
 
     async def _run_line_retranslation(
@@ -1087,15 +1133,12 @@ class JobManager:
         position: int,
         extra_instruction: str = "",
         trigger: str = "manual",
-    ) -> None:
+    ) -> bool:
         source_line = self._line_by_position(job.original_lines, position)
-        translated_line = self._line_by_position(job.translated_lines, position)
         if source_line is None:
             raise ValueError(f"Subtitle line {position + 1} not found")
-        if translated_line is None:
-            translated_line = SubtitleLine(position=position, text="")
-            job.translated_lines.append(translated_line)
-            job.translated_lines.sort(key=lambda item: item.position)
+        saved_line = self._line_by_position(job.translated_lines, position)
+        translated_line = saved_line if saved_line is not None else source_line.model_copy(update={"text": ""})
 
         self._append_log(
             job,
@@ -1114,7 +1157,12 @@ class JobManager:
             extra_instruction=extra_instruction,
             log_event=lambda level, message: self._append_log(job, level, message, save=False),
         )
-        translated_line.text = revised_line.text
+        if self.jobs.get(job.id) is not job:
+            return False
+        if self._line_by_position(job.translated_lines, position) is not saved_line:
+            self._append_log(job, "info", f"Kept the newer edit to line {position + 1}", save=False)
+            return False
+        self._store_translated_line(job, translated_line.model_copy(update={"text": revised_line.text}))
         self._refresh_translated_srt(job)
         if stats.issues:
             for issue in stats.issues:
@@ -1136,28 +1184,26 @@ class JobManager:
                 job.message = f"Line {position + 1} still looks suspicious after retranslation"
         else:
             job.message = f"Line {position + 1} retranslated"
+        return True
 
     async def _process_pending_retranslations(self, job: TranslationJob, trigger: str) -> None:
         if not job.pending_retranslations:
             return
-        queued_by_position: dict[int, QueuedLineRetranslation] = {}
-        for item in job.pending_retranslations:
-            queued_by_position[item.position] = item
-        job.pending_retranslations = []
+        job.pending_retranslations = list({item.position: item for item in job.pending_retranslations}.values())
         self._append_log(
             job,
             "info",
-            f"Processing {len(queued_by_position)} queued retranslation request(s) at {trigger}",
+            f"Processing {len(job.pending_retranslations)} queued retranslation request(s) at {trigger}",
             save=False,
         )
-        for request in queued_by_position.values():
-            await self._run_line_retranslation(
-                job,
-                request.position,
-                request.extra_instruction,
-                trigger=trigger,
-            )
-        self._save_state()
+        while job.pending_retranslations and not (job.job_kind == "review" and job.pause_requested):
+            request = job.pending_retranslations[0]
+            try:
+                await self._run_line_retranslation(job, request.position, request.extra_instruction, trigger=trigger)
+            except Exception as exc:
+                self._append_log(job, "warn", f"Queued retranslation of line {request.position + 1} failed: {exc}", save=False)
+            job.pending_retranslations = [item for item in job.pending_retranslations if item is not request]
+            self._save_state()
 
     def delete_job(self, job_id: str) -> bool:
         job = self.jobs.get(job_id)
@@ -1214,7 +1260,7 @@ class JobManager:
         if duplicate is not None:
             raise DuplicateActiveJobError(duplicate)
 
-        _, lines = parse_srt_text(original_srt)
+        _, lines = parse_uploaded_srt(original_srt, filename)
         reference_tracks = self._build_reference_tracks(lines, reference_sources)
         reference_uploads = self._build_reference_uploads(reference_sources)
         job = TranslationJob(
@@ -1289,10 +1335,7 @@ class JobManager:
                 f"({'workspace copy' if video_managed else 'original file, no copy'})",
                 save=False,
             )
-        self.jobs[job.id] = job
-        self._save_state()
-        self._start_task(job.id)
-        return job
+        return self._register_new_job(job)
 
     def create_review_job(
         self,
@@ -1304,9 +1347,14 @@ class JobManager:
         settings,
         reference_sources: list[dict[str, str]] | None = None,
     ) -> TranslationJob:
-        _, source_lines = parse_srt_text(source_srt)
-        _, translated_lines = parse_srt_text(translated_srt)
-        translated_lines = strip_ai_disclosure_line(translated_lines)
+        _, source_lines = parse_uploaded_srt(source_srt, source_filename)
+        translated_subtitles, translated_lines = parse_uploaded_srt(translated_srt, translated_filename)
+        translated_lines = align_review_subtitle_positions(source_lines, strip_ai_disclosure_line(translated_lines))
+        cue_properties = {
+            line.position: subtitle.proprietary
+            for line, subtitle in zip(translated_lines, translated_subtitles)
+            if subtitle.proprietary
+        }
         reference_tracks = self._build_reference_tracks(source_lines, reference_sources)
         reference_uploads = self._build_reference_uploads(reference_sources)
         job = TranslationJob(
@@ -1319,6 +1367,7 @@ class JobManager:
             original_lines=source_lines,
             translated_srt=translated_srt,
             translated_lines=translated_lines,
+            review_cue_properties=cue_properties,
             reference_tracks=reference_tracks,
             reference_uploads=reference_uploads,
         )
@@ -1341,9 +1390,17 @@ class JobManager:
                     ),
                     save=False,
                 )
+        return self._register_new_job(job)
+
+    def _register_new_job(self, job: TranslationJob) -> TranslationJob:
         self.jobs[job.id] = job
-        self._save_state()
-        self._start_task(job.id)
+        try:
+            self._start_task(job.id)
+        except Exception:
+            self._cancel_queued_task(job)
+            del self.jobs[job.id]
+            self.vision.remove_job_cache(job.id)
+            raise
         return job
 
     def _start_task(self, job_id: str) -> None:
@@ -1353,9 +1410,15 @@ class JobManager:
         job.task_name = task.get_name()
         self._save_state()
 
+    def _cancel_queued_task(self, job: TranslationJob) -> None:
+        task = self.tasks.pop(job.id, None)
+        if task and not task.done():
+            task.cancel()
+        job.task_name = None
+
     def request_pause(self, job_id: str) -> bool:
         job = self.jobs.get(job_id)
-        if not job:
+        if not job or job.stop_requested:
             return False
         if job.status == JobStatus.PROCESSING:
             job.pause_requested = True
@@ -1364,50 +1427,66 @@ class JobManager:
             self._save_state()
             return True
         if job.status == JobStatus.QUEUED:
-            job.status = JobStatus.PAUSED
-            job.message = "Paused before processing"
-            self._append_log(job, "info", "Paused before processing", save=False)
-            self._save_state()
+            self._cancel_queued_task(job)
+            self._mark_job_paused(job, "Paused before processing")
             return True
         return job.status == JobStatus.PAUSED
+
+    def _mark_job_paused(self, job: TranslationJob, message: str) -> None:
+        job.pause_requested = False
+        job.status = JobStatus.PAUSED
+        job.estimated_completion_at = None
+        job.message = message
+        self._append_log(job, "info", message, batch_index=job.current_batch or None, save=False)
+        self._save_state()
 
     def request_stop(self, job_id: str) -> bool:
         job = self.jobs.get(job_id)
         if not job:
             return False
-        if job.status in {JobStatus.PROCESSING, JobStatus.PAUSED, JobStatus.QUEUED}:
-            if job.status == JobStatus.PAUSED:
-                job.status = JobStatus.CANCELLED
-                job.completed_at = datetime.now(timezone.utc)
-                job.eta_seconds = None
-                job.estimated_completion_at = None
-                job.message = "Job stopped by user"
-                self._append_log(job, "warn", "Job stopped by user", save=False)
-            else:
-                job.stop_requested = True
-                job.pause_requested = False
-                job.message = "Stop requested; cancelling active request"
-                self._append_log(job, "warn", "Stop requested; cancelling active request", save=False)
-                task = self.tasks.get(job_id)
-                if task and not task.done():
-                    task.cancel()
+        if job.status in {JobStatus.PAUSED, JobStatus.QUEUED}:
+            self._cancel_queued_task(job)
+            self._mark_job_stopped(job)
+            self._save_state()
+            return True
+        if job.status == JobStatus.PROCESSING:
+            if job.stop_requested:
+                return True
+            job.stop_requested = True
+            job.pause_requested = False
+            job.message = "Stop requested; cancelling active request"
+            self._append_log(job, "warn", job.message, save=False)
+            task = self.tasks.get(job_id)
+            if task and not task.done():
+                task.cancel()
             self._save_state()
             return True
         return False
 
-    def resume(self, job_id: str) -> bool:
+    def _mark_job_stopped(self, job: TranslationJob) -> None:
+        job.status = JobStatus.CANCELLED
+        job.completed_at = datetime.now(timezone.utc)
+        job.eta_seconds = None
+        job.estimated_completion_at = None
+        job.message = "Job stopped by user"
+        self._append_log(job, "warn", job.message, batch_index=job.current_batch or None, save=False)
+
+    def resume(self, job_id: str, runtime_settings: dict[str, object] | None = None) -> bool:
         job = self.jobs.get(job_id)
         if not job or job.status not in {JobStatus.PAUSED, JobStatus.FAILED}:
             return False
-        if job.job_kind == "review":
-            return False
+        if runtime_settings:
+            self.update_runtime_settings(job_id, runtime_settings)
         was_failed = job.status == JobStatus.FAILED
         job.status = JobStatus.QUEUED
         job.pause_requested = False
         job.stop_requested = False
         job.completed_at = None
         job.error = None
-        if was_failed:
+        if job.job_kind == "review":
+            job.message = "Queued to restart subtitle validation"
+            self._append_log(job, "info", job.message, save=False)
+        elif was_failed:
             job.message = f"Queued to resume from batch {job.current_batch + 1}"
             self._append_log(
                 job,
@@ -1437,19 +1516,14 @@ class JobManager:
             "prompt_batch_context_refresh_system",
             "prompt_line_revision_system",
         }
-        changed: list[str] = []
-        for field_name in allowed_fields:
-            if field_name not in values:
-                continue
-            previous = getattr(job.settings, field_name, None)
-            try:
-                setattr(job.settings, field_name, values[field_name])
-            except Exception:
-                continue
-            if getattr(job.settings, field_name, None) != previous:
-                changed.append(field_name)
+        overrides = {name: values[name] for name in allowed_fields & values.keys()}
+        if not overrides:
+            return True
+        settings = type(job.settings).model_validate(job.settings.model_dump() | overrides)
+        changed = [name for name in overrides if getattr(settings, name) != getattr(job.settings, name)]
 
         if changed:
+            job.settings = settings
             self._append_log(
                 job,
                 "info",
@@ -1498,7 +1572,6 @@ class JobManager:
         *,
         force: bool = False,
     ) -> None:
-        translated_by_position = {line.position: line for line in job.translated_lines}
         source_by_position = {line.position: line for line in job.original_lines}
         candidates = [
             issue
@@ -1519,6 +1592,7 @@ class JobManager:
         ] if force else [candidates[:chunk_size]]
 
         for chunk in chunks:
+            translated_by_position = {line.position: line for line in job.translated_lines}
             payload: list[dict[str, object]] = []
             for issue in chunk:
                 neighbors = [
@@ -1562,13 +1636,14 @@ class JobManager:
                 )
                 continue
 
+            translated_by_position = {line.position: line for line in job.translated_lines}
             issues_by_position = {issue.position: issue for issue in job.validation_issues}
             decided_positions: set[int] = set()
             for decision in decisions:
                 position = int(decision["position"])
                 issue = issues_by_position.get(position)
                 source_line = source_by_position.get(position)
-                if issue is None or source_line is None or issue not in chunk:
+                if issue is None or issue.status != "suspect" or source_line is None or issue not in chunk:
                     continue
                 decided_positions.add(position)
                 if decision["verdict"] == "valid_unchanged":
@@ -1631,17 +1706,13 @@ class JobManager:
                     f"Deferred adjudication omitted line(s) {missing[:8]}; they remain suspect",
                     save=False,
                 )
-
-        job.translated_lines = [
-            translated_by_position[position]
-            for position in sorted(translated_by_position)
-        ]
+            job.translated_lines = [translated_by_position[position] for position in sorted(translated_by_position)]
         self._save_state()
 
     async def _run_job(self, job_id: str) -> None:
         job = self.jobs[job_id]
         try:
-            if job.status == JobStatus.PAUSED:
+            if job.status != JobStatus.QUEUED:
                 return
             if job.job_kind == "review":
                 await self._run_review_job(job)
@@ -1662,9 +1733,13 @@ class JobManager:
                     job.original_lines,
                     log_event=lambda level, message: self._append_log(job, level, message),
                 )
-                self._record_context(job, initial_context)
-                self._append_log(job, "info", "Initial context card ready", save=False)
+                if job.session_context is None:
+                    self._record_context(job, initial_context)
+                    self._append_log(job, "info", "Initial context card ready", save=False)
                 self._save_state()
+                if job.pause_requested:
+                    self._mark_job_paused(job, "Paused after initial context")
+                    return
 
             if (
                 job.settings.visual_scene_context
@@ -1672,32 +1747,15 @@ class JobManager:
             ):
                 await self._build_visual_scene_contexts(job)
                 if job.pause_requested:
-                    job.pause_requested = False
-                    job.status = JobStatus.PAUSED
-                    job.estimated_completion_at = None
-                    job.message = "Paused after visual scene guide"
-                    self._append_log(
-                        job,
-                        "info",
-                        "Paused after visual scene guide",
-                        save=False,
-                    )
-                    self._save_state()
+                    self._mark_job_paused(job, "Paused after visual scene guide")
                     return
-
-            translated_by_position = {line.position: line for line in job.translated_lines}
 
             for batch_index in range(job.current_batch, len(batches)):
                 if job.stop_requested:
-                    job.status = JobStatus.CANCELLED
-                    job.completed_at = datetime.now(timezone.utc)
-                    job.eta_seconds = None
-                    job.estimated_completion_at = None
-                    job.message = "Job stopped by user"
-                    self._append_log(job, "warn", "Job stopped before next batch started", save=False)
-                    return
+                    raise TranslationStopRequested
 
-                current_context = deepcopy(job.session_context) if job.session_context else None
+                context_at_batch_start = job.session_context
+                current_context = deepcopy(context_at_batch_start) if context_at_batch_start else None
                 batch_started = time.monotonic()
                 batch_positions = [line.position for line in batches[batch_index]]
                 job.active_batch_index = batch_index + 1
@@ -1717,14 +1775,11 @@ class JobManager:
                     stage: str,
                     recovery_positions: list[int],
                 ) -> None:
-                    for line in lines:
-                        translated_by_position[line.position] = line
-                    job.translated_lines = [
-                        translated_by_position[position]
-                        for position in sorted(translated_by_position)
-                    ]
-                    self._merge_validation_issues(job, issues)
-                    job.active_recovery_positions = list(dict.fromkeys(recovery_positions))
+                    manual_positions = self._merge_batch_lines(job, lines)
+                    self._merge_validation_issues(job, [issue for issue in issues if issue.position not in manual_positions])
+                    job.active_recovery_positions = list(dict.fromkeys(
+                        position for position in recovery_positions if position not in manual_positions
+                    ))
                     job.message = f"Batch {batch_index + 1}: {stage}"
 
                 translated_batch, updated_context, batch_stats = await self.translator.translate_batch(
@@ -1756,10 +1811,8 @@ class JobManager:
                         updated_context,
                         batch_stats,
                     )
-                self._apply_validation_stats(job, batch_stats)
-                for item in translated_batch:
-                    translated_by_position[item.position] = item
-                job.translated_lines = [translated_by_position[index] for index in sorted(translated_by_position)]
+                manual_positions = self._merge_batch_lines(job, translated_batch)
+                self._apply_validation_stats(job, batch_stats, manual_positions)
                 self._record_batch_context_snapshot(
                     job,
                     batch_index + 1,
@@ -1767,13 +1820,10 @@ class JobManager:
                     current_context,
                     updated_context,
                 )
-                if updated_context is not None:
+                if updated_context is not None and job.session_context is context_at_batch_start:
                     self._record_context(job, updated_context)
 
                 await self._adjudicate_deferred_unchanged(job)
-                translated_by_position = {
-                    line.position: line for line in job.translated_lines
-                }
 
                 job.current_batch = batch_index + 1
                 job.active_batch_index = None
@@ -1801,26 +1851,19 @@ class JobManager:
 
                 if job.pause_requested:
                     await self._process_pending_retranslations(job, "pause boundary")
-                    job.pause_requested = False
-                    job.status = JobStatus.PAUSED
-                    job.estimated_completion_at = None
-                    job.message = "Paused after current batch"
-                    self._append_log(job, "info", "Paused after current batch", batch_index=job.current_batch, save=False)
-                    self._save_state()
+                    self._mark_job_paused(job, "Paused after current batch")
                     return
 
                 if job.stop_requested:
-                    job.status = JobStatus.CANCELLED
-                    job.completed_at = datetime.now(timezone.utc)
-                    job.eta_seconds = None
-                    job.estimated_completion_at = None
-                    job.message = "Job stopped by user"
-                    self._append_log(job, "warn", "Job stopped after current batch", batch_index=job.current_batch, save=False)
-                    self._save_state()
-                    return
+                    raise TranslationStopRequested
 
             await self._process_pending_retranslations(job, "job end")
             await self._adjudicate_deferred_unchanged(job, force=True)
+            # A review-panel request may arrive while the final model call is running.
+            await self._process_pending_retranslations(job, "final validation")
+            if job.pause_requested:
+                self._mark_job_paused(job, "Paused after final validation")
+                return
             job.translated_srt = compose_translated_srt(subtitles, job.translated_lines)
             job.active_batch_index = None
             job.active_batch_positions = []
@@ -1838,12 +1881,7 @@ class JobManager:
             job.active_batch_positions = []
             job.active_recovery_positions = []
             if job.stop_requested:
-                job.status = JobStatus.CANCELLED
-                job.completed_at = datetime.now(timezone.utc)
-                job.eta_seconds = None
-                job.estimated_completion_at = None
-                job.message = "Job stopped by user"
-                self._append_log(job, "warn", "Job stopped by user", batch_index=job.current_batch or None, save=False)
+                self._mark_job_stopped(job)
                 self._save_state()
                 return
             raise
@@ -1861,7 +1899,8 @@ class JobManager:
             self._append_log(job, "error", f"Translation failed: {error_text}", save=False)
             self._save_state()
         finally:
-            self.tasks.pop(job_id, None)
+            if self.tasks.get(job_id) is asyncio.current_task():
+                self.tasks.pop(job_id)
 
     async def _run_review_job(self, job: TranslationJob) -> None:
         job.status = JobStatus.PROCESSING
@@ -1870,19 +1909,40 @@ class JobManager:
         self._append_log(job, "info", "Validation review started", save=False)
         self._save_state()
 
-        issues, stats = await self.translator.validate_existing_translation(
-            job.settings,
-            job.original_lines,
-            job.translated_lines,
-            log_event=lambda level, message: self._append_log(job, level, message),
-        )
-        job.validation_issues = issues
+        try:
+            issues, stats = await self.translator.validate_existing_translation(
+                job.settings,
+                job.original_lines,
+                job.translated_lines,
+                log_event=lambda level, message: self._append_log(job, level, message, save=False),
+                should_pause=lambda: job.pause_requested,
+            )
+        except ReviewPauseRequested:
+            self._mark_job_paused(job, "Review paused. Resume to restart subtitle validation.")
+            return
+
+        issues_by_position = {issue.position: issue for issue in issues}
+        for previous in job.validation_issues:
+            if previous.status == "manual_fixed" or (previous.status == "auto_fixed" and previous.position not in issues_by_position):
+                issues_by_position[previous.position] = previous
+        job.validation_issues = [issues_by_position[position] for position in sorted(issues_by_position)]
+        counts = Counter(issue.status for issue in job.validation_issues)
+        stats.suspicious_subtitles = counts["suspect"]
+        stats.error_subtitles = counts["error"]
+        stats.manual_fixed_subtitles = counts["manual_fixed"]
+        stats.auto_fixed_subtitles = counts["auto_fixed"]
+        stats.retried_batches = job.validation_stats.retried_batches
         job.validation_stats = stats
+        await self._process_pending_retranslations(job, "review end")
+        if job.pause_requested:
+            self._mark_job_paused(job, "Review paused. Resume to restart subtitle validation.")
+            return
         job.progress = 100
         job.status = JobStatus.COMPLETED
         job.completed_at = datetime.now(timezone.utc)
-        if issues:
-            job.message = f"Validation found {len(issues)} suspect subtitle(s)"
+        findings = stats.suspicious_subtitles + stats.error_subtitles
+        if findings:
+            job.message = f"Validation found {findings} subtitle(s) to review"
         else:
             job.message = "Validation found no obvious untranslated subtitle lines"
         self._append_log(job, "info", job.message, save=False)

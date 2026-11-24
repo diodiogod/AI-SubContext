@@ -188,6 +188,59 @@
   let selectedJob = null;
   let jobSettingsSignature = "";
   const viewScrollPositions = new Map();
+  const characterPages = new Map();
+
+  function paginateCharacters(cast, jobId) {
+    const grid = cast.querySelector(".grid-characters");
+    if (!grid) return;
+    const cards = [...grid.children];
+    const pageSize = 4;
+    const pageCount = Math.ceil(cards.length / pageSize);
+    if (pageCount <= 1) return;
+    const pager = document.createElement("nav");
+    pager.className = "modern-cast-pager";
+    pager.setAttribute("aria-label", "Character sheet pages");
+    const previous = document.createElement("button");
+    previous.type = "button";
+    previous.className = "ghost modern-cast-page-button";
+    previous.textContent = "‹";
+    previous.setAttribute("aria-label", "Previous characters");
+    const status = document.createElement("span");
+    status.setAttribute("aria-live", "polite");
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "ghost modern-cast-page-button";
+    next.textContent = "›";
+    next.setAttribute("aria-label", "Next characters");
+    pager.append(previous, status, next);
+    cast.append(pager);
+    const renderPage = (value, focusCard = false) => {
+      const active = document.activeElement;
+      const page = Math.max(0, Math.min(value, pageCount - 1));
+      characterPages.set(jobId, page);
+      // Keep the last page full where possible, like a carousel's final window.
+      const start = Math.min(page * pageSize, cards.length - pageSize);
+      cards.forEach((card, index) => { card.hidden = index < start || index >= start + pageSize; });
+      status.textContent = `${start + 1}–${Math.min(start + pageSize, cards.length)} / ${cards.length}`;
+      previous.disabled = page === 0;
+      next.disabled = page === pageCount - 1;
+      if (focusCard) cards[start].focus();
+      else if (active === previous && previous.disabled) next.focus({ preventScroll: true });
+      else if (active === next && next.disabled) previous.focus({ preventScroll: true });
+    };
+    previous.addEventListener("click", () => renderPage((characterPages.get(jobId) || 0) - 1));
+    next.addEventListener("click", () => renderPage((characterPages.get(jobId) || 0) + 1));
+    cast.addEventListener("keydown", event => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      const current = characterPages.get(jobId) || 0;
+      const page = event.key === "Home" ? 0 : event.key === "End" ? pageCount - 1
+        : current + (event.key === "ArrowRight" ? 1 : -1);
+      renderPage(page, grid.contains(event.target));
+    });
+    renderPage(characterPages.get(jobId) || 0);
+  }
 
   function enhanceSetup() {
     const form = setupPanel.querySelector("#job-form");
@@ -370,18 +423,21 @@
 
   function syncJobTabs() {
     const workspaceTab = topbar.querySelector("[data-modern-workspace]");
+    if (!workspaceTab) return;
+    if (window.modernSelectedJobId) {
+      setWorkspaceForJob(window.modernSelectedJobId);
+      return;
+    }
     const workspaceLink = overviewPanel.querySelector("a[href^='/review/']");
-    if (workspaceTab) {
-      if (workspaceLink) {
-        const workspaceId = new URL(workspaceLink.href).pathname.match(/^\/review\/([^/]+)/)?.[1];
-        if (workspaceId) setWorkspaceForJob(decodeURIComponent(workspaceId));
-      } else if (window.modernSelectedJobId) {
-        setWorkspaceForJob(window.modernSelectedJobId);
-      } else {
-        workspaceTab.disabled = true;
-        workspaceTab.setAttribute("aria-disabled", "true");
+    if (workspaceLink) {
+      const workspaceId = new URL(workspaceLink.href).pathname.match(/^\/review\/([^/]+)/)?.[1];
+      if (workspaceId) {
+        setWorkspaceForJob(decodeURIComponent(workspaceId));
+        return;
       }
     }
+    workspaceTab.disabled = true;
+    workspaceTab.setAttribute("aria-disabled", "true");
   }
 
   function openCharacterSheet(card, openedByKeyboard = false) {
@@ -605,20 +661,23 @@
     const status = String(job.status || "queued");
     const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
     const pending = ["queued", "processing", "paused"].includes(status);
+    const review = job.job_kind === "review";
     const contextDisabled = job.settings?.structured_context === false;
-    const title = contextDisabled ? "Translation without a context card"
+    const title = review ? "Subtitle review" : contextDisabled ? "Translation without a context card"
       : pending ? "Waiting for the first context update" : "No context card was saved";
-    const detail = contextDisabled ? "Structured context is turned off for this job. You can follow its progress and review its subtitle lines."
+    const detail = review ? job.message || "Open Subtitles to inspect the validation results."
+      : contextDisabled ? "Structured context is turned off for this job. You can follow its progress and review its subtitle lines."
       : pending ? "The live context card will appear when the model provides its first update."
       : "The subtitle workspace and saved job settings are still available.";
-    return `<section class="panel modern-context-pending">
+    return `<section class="panel modern-context-pending" data-overview-job-id="${escapeHtml(job.id)}">
       <div><span class="modern-kicker">${escapeHtml(status)}</span><h2>${title}</h2></div>
-      <p>${detail}</p>
+      <p>${escapeHtml(detail)}</p>
       ${job.error ? `<p class="modern-context-error">${escapeHtml(job.error)}</p>` : ""}
-      <div class="progress" role="progressbar" aria-label="Translation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${progress}% translated"><div class="progress-bar" style="width:${progress}%"></div></div>
+      <div class="progress" role="progressbar" aria-label="${review ? "Review" : "Translation"} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${progress}% ${review ? "reviewed" : "translated"}"><div class="progress-bar" style="width:${progress}%"></div></div>
       <div class="modern-context-pending-actions"><button type="button" class="ghost" data-modern-view="subtitles">Open subtitles</button>
-      ${status === "paused" ? `<button type="button" class="ghost" data-action="resume" data-id="${escapeHtml(job.id)}">Resume</button>` : ""}
-      ${status === "processing" ? `<button type="button" class="ghost" data-action="pause" data-id="${escapeHtml(job.id)}">Pause</button>` : ""}</div>
+      ${["paused", "failed"].includes(status) ? `<button type="button" class="ghost" data-action="resume" data-id="${escapeHtml(job.id)}">${review ? "Resume review" : "Resume"}</button>` : ""}
+      ${status === "processing" ? `<button type="button" class="ghost" data-action="pause" data-id="${escapeHtml(job.id)}">Pause</button>` : ""}
+      ${pending ? `<button type="button" class="ghost danger" data-action="stop" data-id="${escapeHtml(job.id)}">Stop job</button>` : ""}</div>
     </section>`;
   }
   window.renderModernContextFallback = renderContextFallback;
@@ -645,22 +704,16 @@
       setHeaderForJob(job);
       renderJobSettings(job);
       setWorkspaceForJob(job.id);
-      if (job.session_context && typeof window.renderContext === "function") {
-        overviewPanel.innerHTML = window.renderContext(job);
-        overviewPanel.classList.remove("hidden");
+      const hasContext = job.session_context && typeof window.renderContext === "function";
+      overviewPanel.innerHTML = hasContext ? window.renderContext(job) : renderContextFallback(job);
+      overviewPanel.classList.remove("hidden");
+      if (hasContext) {
         enhanceOverview();
         window.refreshVisionRails?.(overviewPanel);
-        pendingOverview = false;
-        setView(["overview", "subtitles", "prompt", "settings"].includes(preferredView) ? preferredView : "overview");
-      } else if (job.job_kind === "review") {
-        pendingOverview = false;
-        setView(preferredView === "settings" ? "settings" : preferredView === "prompt" ? "prompt" : "subtitles");
-      } else {
-        overviewPanel.innerHTML = renderContextFallback(job);
-        overviewPanel.classList.remove("hidden");
-        pendingOverview = false;
-        setView(preferredView === "settings" ? "settings" : preferredView === "prompt" ? "prompt" : preferredView === "subtitles" ? "subtitles" : "overview");
       }
+      pendingOverview = false;
+      const view = ["overview", "subtitles", "prompt", "settings"].includes(preferredView) ? preferredView : "overview";
+      setView(!hasContext && job.job_kind === "review" && view === "overview" ? "subtitles" : view);
       renderRecentJobs(recentJobs);
     } catch (error) {
       if (requestId === jobSelectionRequest && error?.name === "AbortError") {
@@ -976,6 +1029,7 @@
       }
 
       const stage = document.createElement("div");
+      paginateCharacters(cast, visibleJobId || selectedJob?.id || window.modernSelectedJobId || "current");
       stage.className = "modern-context-stage";
       stage.append(focus, cast);
 

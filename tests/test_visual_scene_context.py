@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 
 from app.config import TranslationSettings
 from app.models import SubtitleLine
 from app.translator import OpenAICompatibleTranslator
+from app.vision import VideoFrameProvider
 
 
 class VisualSceneContextTests(unittest.IsolatedAsyncioTestCase):
@@ -66,6 +70,41 @@ class VisualSceneContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.setting, "location: A dimly lit room; lighting: low-key lighting")
         self.assertEqual(result.visible_characters, ["count: 2; description: two people"])
         self.assertEqual(result.actions, ["primary: They are talking."])
+
+    async def test_cancelled_ffmpeg_is_reaped_and_never_publishes_a_partial_frame(self) -> None:
+        temp_dir = TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        directory = Path(temp_dir.name)
+        provider = VideoFrameProvider(directory)
+        output = directory / "cached.jpg"
+        started = asyncio.Event()
+
+        async def unfinished_frame():
+            if started.is_set():
+                return None, b""
+            started.set()
+            await asyncio.Future()
+
+        process = SimpleNamespace(
+            returncode=None,
+            communicate=AsyncMock(side_effect=unfinished_frame),
+            kill=Mock(),
+        )
+
+        async def start_ffmpeg(*command, **_kwargs):
+            Path(command[-1]).write_bytes(b"unfinished frame")
+            return process
+
+        with patch("app.vision.asyncio.create_subprocess_exec", new=AsyncMock(side_effect=start_ffmpeg)):
+            worker = asyncio.create_task(provider._extract_frame(directory / "video.mp4", output, 1000, 640))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            worker.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await worker
+
+        process.kill.assert_called_once_with()
+        self.assertEqual(process.communicate.await_count, 2)
+        self.assertEqual(list(directory.iterdir()), [])
 
 
 if __name__ == "__main__":

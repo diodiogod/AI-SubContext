@@ -2838,11 +2838,12 @@ function reconcileJobsMarkup(markup, signatures) {
 function modernJobLibraryMarkup(jobs, visibleJobs) {
   const actionsMarkup = job => {
     const canResumeJob = job.status === "paused" || job.status === "failed";
+    const isReview = job.job_kind === "review";
     const canReloadJob = job.status !== "processing" && job.status !== "queued";
-    const reloadText = job?.job_kind === "review" ? "Load review" : job.status === "cancelled" ? "Restart clean" : "Load again";
+    const reloadText = isReview ? "Load review" : job.status === "cancelled" ? "Restart clean" : "Load again";
     return `
-      ${canResumeJob ? `<button data-action="resume" data-id="${job.id}">Resume translation</button>` : ""}
-      ${canResumeJob ? `<button data-action="resume-defaults" data-id="${job.id}" title="Adopt the current Prompt defaults templates, token limit, and timeout before resuming.">Resume with prompt defaults</button>` : ""}
+      ${canResumeJob ? `<button data-action="resume" data-id="${job.id}">${isReview ? "Resume review" : "Resume translation"}</button>` : ""}
+      ${canResumeJob && !isReview ? `<button data-action="resume-defaults" data-id="${job.id}" title="Adopt the current Prompt defaults templates, token limit, and timeout before resuming.">Resume with prompt defaults</button>` : ""}
       <button data-action="open-workspace" data-id="${job.id}">Open subtitles</button>
       ${job.status === "completed" ? `<button data-action="download" data-id="${job.id}">Download</button>` : ""}
       <button data-action="logs" data-id="${job.id}">Open log</button>
@@ -2920,7 +2921,7 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
   const filename = escapeHtml(selected.display_filename || selected.filename || "Unknown file");
   const logCount = jobLogCount(selected);
   const detailMessage = escapeHtml(selected.message || "Waiting for update.");
-  const resumeLabel = selected.status === "failed" ? "Resume failed job" : "Resume translation";
+  const resumeLabel = selected.job_kind === "review" ? "Resume review" : selected.status === "failed" ? "Resume failed job" : "Resume translation";
   const visionFrames = Math.max(
     Number(selected.visual_frame_count || 0),
     Array.isArray(selected.visual_frames) ? selected.visual_frames.length : 0,
@@ -3019,9 +3020,14 @@ function renderJobs(jobs) {
   } else if (selectedModernJob) {
     // Inactive summaries omit context. Keep the full selected card rather than
     // replacing it with an unrelated running job on the next poll.
-    if (["processing", "queued", "paused"].includes(selectedModernJob.status)
-      && window.renderModernContextFallback) {
-      activeJobCard.innerHTML = window.renderModernContextFallback(selectedModernJob);
+    const fallback = activeJobCard.querySelector(".modern-context-pending");
+    if (window.renderModernContextFallback && (fallback || selectedModernJob.job_kind === "review"
+      || ["processing", "queued", "paused"].includes(selectedModernJob.status))) {
+      const markup = window.renderModernContextFallback(selectedModernJob);
+      if (fallback?.dataset.overviewJobId !== selectedModernJob.id || activeJobRenderSignature !== markup) {
+        activeJobCard.innerHTML = markup;
+        activeJobRenderSignature = markup;
+      }
       activeJobCard.classList.remove("hidden");
     }
     stopModelCallAnimation();
@@ -3106,8 +3112,8 @@ function renderJobs(jobs) {
       const fixedTotal = reviewCounts.fixed;
       const canResume = job.status === "paused" || job.status === "failed";
       const canReload = job.status !== "processing" && job.status !== "queued";
-      const resumeLabel = job.status === "failed" ? "Resume Failed" : "Resume";
-      const resumeTitle = job.status === "failed"
+      const resumeLabel = job.job_kind === "review" ? "Resume review" : job.status === "failed" ? "Resume Failed" : "Resume";
+      const resumeTitle = job.job_kind === "review" ? "Restart subtitle validation for this review." : job.status === "failed"
         ? "Resume this failed translation from the last unfinished batch using current Prompt Lab runtime settings."
         : "Resume this paused translation using current Prompt Lab runtime settings.";
       const canEditContext = job?.job_kind !== "review";
@@ -3161,7 +3167,7 @@ function renderJobs(jobs) {
         </div>
       </div>
       <div class="job-progress-row">
-        <div class="job-progress-label">Translation progress</div>
+        <div class="job-progress-label">${job.job_kind === "review" ? "Review" : "Translation"} progress</div>
         <div class="job-progress-value">${progress}</div>
       </div>
       ${renderEtaPill(job)}
@@ -4383,8 +4389,8 @@ async function performAction(action, jobId, filter = "all", trigger = null) {
     if (!confirmed) return;
   } else if (action === "stop") {
     const confirmed = await requestConfirmation({
-      title: "Stop this translation?",
-      message: "The current run will stop after its in-flight work settles. Translated lines already produced remain available for review.",
+      title: "Stop this job?",
+      message: "The current run will stop. Any translations already produced remain available for review.",
       confirmLabel: "Stop Job",
       tone: "warning",
     });
