@@ -23,6 +23,7 @@ from app.models import (
     JobStatus,
     ModelListResponse,
     ModelTestResponse,
+    PromptSettingsSnapshot,
     ReloadJobResponse,
     ResumeJobRequest,
     RetranslateLineRequest,
@@ -417,8 +418,9 @@ async def legacy_console() -> FileResponse:
 async def review_workspace(job_id: str, request: Request) -> Response:
     if request.query_params.get("from") == "modern" and request.query_params.get("embedded") != "modern":
         params = {"job": job_id}
-        if request.query_params.get("filter"):
-            params["filter"] = request.query_params["filter"]
+        for name in ("filter", "line"):
+            if value := request.query_params.get(name):
+                params[name] = value
         return RedirectResponse(f"/?{urlencode(params)}#subtitles", headers={"Cache-Control": "no-cache"})
     return _interface_page("review.html")
 
@@ -449,10 +451,12 @@ async def list_jobs(view: Literal["full", "summary"] = "full") -> list[dict]:
 
 
 @app.get("/api/jobs/{job_id}")
-async def get_job(job_id: str, view: Literal["full", "review"] = "full") -> dict:
+async def get_job(job_id: str, view: Literal["full", "review", "prompt"] = "full") -> dict:
     job = job_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    if view == "prompt":
+        return {"settings": job.settings.model_dump(include=set(PromptSettingsSnapshot.model_fields))}
     return _job_review_payload(job) if view == "review" else _job_payload(job)
 
 

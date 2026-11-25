@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20261003-ui-care-38" />
-    <link rel="stylesheet" href="/static/modern.css?v=20261124-audit-1" />
+    <link rel="stylesheet" href="/static/app.css?v=20261125-ux-14" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261125-ux-14" />
   </head>
   <body class="console-page">
     <main class="shell console-shell">
@@ -45,10 +45,11 @@
               <div><div class="mini-eyebrow">Source</div><h3>Choose the subtitle to work on</h3></div>
             </div>
             <label id="drop-zone" class="drop-zone" for="file">
-              <input type="file" id="file" class="visually-hidden-file" accept=".srt" required />
+              <input type="file" id="file" class="visually-hidden-file" accept=".srt" aria-label="Source subtitles" aria-describedby="selected-file source-subtitle-info" required />
               <div class="drop-title">Drop an <code>.srt</code> here</div>
               <div class="drop-subtitle">or click to browse</div>
               <div id="selected-file" class="selected-file">No file selected</div>
+              <div id="source-subtitle-info" class="source-subtitle-info" role="status" hidden></div>
             </label>
             <label
               id="translated-drop-zone"
@@ -56,10 +57,14 @@
               for="translated_file"
               title="Optional. Load an already translated subtitle to run validation and review without retranslating the whole file."
             >
-              <input type="file" id="translated_file" class="visually-hidden-file" accept=".srt" />
+              <input type="file" id="translated_file" class="visually-hidden-file" accept=".srt" aria-label="Translated subtitles for review" aria-describedby="selected-translated-file" />
               <span class="secondary-file-label">Translated File for Review</span>
               <span id="selected-translated-file" class="secondary-file-value">Optional second <code>.srt</code></span>
             </label>
+            <div class="subtitle-file-actions">
+              <button type="button" class="ghost small" id="clear-source-subtitle" hidden>Remove source file</button>
+              <button type="button" class="ghost small" id="clear-translated-subtitle" hidden>Remove translated file</button>
+            </div>
             <details class="optional-source-card video-source-card">
               <summary><span>Video context</span><small>Optional · enables visual scene understanding</small></summary>
               <div class="video-source-head">
@@ -74,6 +79,7 @@
                   type="text"
                   id="local_video_path"
                   aria-label="Local source video path"
+                  aria-describedby="selected-local-video video-file-feedback"
                   data-transient="true"
                   placeholder="Choose a local video or paste its full path"
                   autocomplete="off"
@@ -84,6 +90,7 @@
                 <button type="button" id="clear-local-video-btn" class="ghost" hidden>Clear</button>
               </div>
               <div id="selected-local-video" class="video-path-status">No local video selected.</div>
+              <p id="video-file-feedback" class="video-path-status" role="status" hidden></p>
               <label id="reuse-visual-context-option" class="reuse-visual-context-option" hidden>
                 <input type="checkbox" id="reuse_visual_context" data-transient="true" checked />
                 <span>
@@ -101,6 +108,7 @@
                 <span class="secondary-file-label">Upload a Copy Instead</span>
                 <span id="selected-video-file" class="secondary-file-value">Fallback for remote setups; this duplicates the video.</span>
               </label>
+              <button type="button" class="ghost small" id="clear-uploaded-video" hidden>Remove uploaded video</button>
             </details>
             <details class="optional-source-card reference-tracks-card">
               <summary><span>Reference subtitle tracks</span><small>Optional · add another language as supporting context</small></summary>
@@ -119,6 +127,7 @@
                 </div>
                 <button type="button" id="add-reference-track-btn" class="ghost small">Add</button>
               </div>
+              <p id="reference-file-feedback" class="reference-track-error" role="status" hidden></p>
               <div id="reference-tracks" class="reference-track-list"></div>
             </details>
           </div>
@@ -127,6 +136,7 @@
             <div class="section-title-row">
               <span class="section-number">2</span>
               <div><div class="mini-eyebrow">Language</div><h3>Define the translation direction</h3></div>
+              <button type="button" class="ghost small swap-language-button" id="swap-languages" aria-label="Swap source and target languages">⇄ Swap</button>
             </div>
             <div class="field-grid field-grid-primary">
               <label class="field-span-2">
@@ -135,20 +145,51 @@
               </label>
               <label>
                 <span class="label-row">Source Language <span class="info-dot" title="Language of the original subtitle file. Use short codes like en, es, pt-BR. Wrong source language weakens validation and glossary handling.">?</span></span>
-                <input type="text" id="source_language" value="en" required />
+                <input type="text" id="source_language" value="en" list="subtitle-language-options" autocapitalize="off" spellcheck="false" required />
               </label>
               <label>
                 <span class="label-row">Target Language <span class="info-dot" title="Language you want in the final subtitle. Use codes like pt-BR, es, fr. Validation checks whether output moved away from the source and toward this target.">?</span></span>
-                <input type="text" id="target_language" value="pt-BR" required />
+                <input type="text" id="target_language" value="pt-BR" list="subtitle-language-options" autocapitalize="off" spellcheck="false" required />
               </label>
-              <label class="field-span-full">
-                <span class="label-row">Target Language Tips <span class="info-dot" title="Optional guidance about local language usage and register. Example: pt-BR only, avoid 'tu', prefer neutral Brazilian wording, avoid Portugal Portuguese forms.">?</span></span>
+              <datalist id="subtitle-language-options">
+                <option value="ar">Arabic</option>
+                <option value="pt-BR">Brazilian Portuguese</option>
+                <option value="zh-CN">Simplified Chinese</option>
+                <option value="zh-TW">Traditional Chinese</option>
+                <option value="cs">Czech</option>
+                <option value="da">Danish</option>
+                <option value="nl">Dutch</option>
+                <option value="en">English</option>
+                <option value="pt-PT">European Portuguese</option>
+                <option value="fi">Finnish</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+                <option value="el">Greek</option>
+                <option value="he">Hebrew</option>
+                <option value="hi">Hindi</option>
+                <option value="hu">Hungarian</option>
+                <option value="id">Indonesian</option>
+                <option value="it">Italian</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="pl">Polish</option>
+                <option value="pt">Portuguese</option>
+                <option value="ro">Romanian</option>
+                <option value="ru">Russian</option>
+                <option value="es">Spanish</option>
+                <option value="sv">Swedish</option>
+                <option value="th">Thai</option>
+                <option value="tr">Turkish</option>
+                <option value="uk">Ukrainian</option>
+                <option value="vi">Vietnamese</option>
+              </datalist>
+              <div class="field-span-full form-field">
+                <label class="label-row" for="target_language_tips">Target Language Tips <span class="info-dot" title="Optional guidance about local language usage and register. Example: pt-BR only, avoid 'tu', prefer neutral Brazilian wording, avoid Portugal Portuguese forms.">?</span></label>
                 <div class="tips-history" data-tips-history-root="setup">
                   <div class="tips-history-input-row">
                     <input
                       type="text"
                       id="target_language_tips"
-                      aria-label="Target language tips"
                       data-tips-input="setup"
                       placeholder="Optional language-specific tips for the model"
                     />
@@ -162,7 +203,7 @@
                   </div>
                   <div class="tips-history-menu" data-tips-history-menu="setup"></div>
                 </div>
-              </label>
+              </div>
             </div>
           </div>
 
@@ -194,28 +235,28 @@
                   </div>
                 </div>
               </div>
-              <label class="model-field">
-                <span class="label-row">Model <span class="info-dot" title="Model used for translation and context updates. Stronger models usually give fewer untranslated lines; weaker local models may need smaller batches and more retries.">?</span></span>
+              <div class="model-field">
+                <label class="label-row" for="model">Model <span class="info-dot" title="Model used for translation and context updates. Stronger models usually give fewer untranslated lines; weaker local models may need smaller batches and more retries.">?</span></label>
                 <input type="text" id="model" list="model-history" value="google/gemma-4-e4b" required />
                 <datalist id="model-history"></datalist>
                 <div class="model-picker">
                   <div class="model-picker-head">
-                    <div class="mini-eyebrow model-list-label">LM Studio Models</div>
+                    <div class="mini-eyebrow model-list-label">Endpoint models</div>
                     <button
                       type="button"
                       id="load-models-btn"
                       class="ghost small"
                       title="Fetch models from the current endpoint. Useful to confirm the endpoint is reachable and pick an exact installed model id."
                     >
-                      Load
+                      Load models
                     </button>
                   </div>
-                  <select id="model-select" aria-label="Available LM Studio models">
+                  <select id="model-select" aria-label="Available endpoint models">
                     <option value="">Load models to choose one</option>
                   </select>
                   <div id="model-list-status" class="job-meta model-status"></div>
                 </div>
-              </label>
+              </div>
               <div class="connection-action-row">
                 <div id="connection-test-result" class="job-meta connection-result"></div>
                 <button type="button" id="test-connection-btn" class="ghost">Test Connection</button>
@@ -349,7 +390,7 @@
             </div>
               </div>
             </details>
-            <div id="form-reload-status" class="form-reload-status" hidden></div>
+            <div id="form-reload-status" class="form-reload-status" role="status" aria-live="polite" hidden></div>
             <div class="launch-actions">
               <button type="submit" title="Start a translation job using the current file, model, and runtime settings.">
                 <span>Start Translation</span><small>Create a new job with these settings</small>
@@ -385,18 +426,24 @@
           </div>
         </div>
         <div class="jobs-toolbar" aria-label="Find saved jobs">
-          <label class="jobs-search-box">
-            <span class="sr-only">Search saved jobs</span>
-            <input id="jobs-search" type="search" placeholder="Search title, filename, model, or language" autocomplete="off" />
-            <kbd>/</kbd>
-          </label>
+          <div class="jobs-search-box">
+            <label class="sr-only" for="jobs-search">Search saved jobs</label>
+            <input id="jobs-search" type="search" placeholder="Search saved jobs" autocomplete="off" aria-keyshortcuts="/" />
+            <kbd aria-hidden="true">/</kbd>
+            <button type="button" id="jobs-search-clear" class="ghost jobs-search-clear" aria-label="Clear saved jobs search" hidden>×</button>
+          </div>
           <div class="jobs-filter-rail" role="group" aria-label="Filter jobs by status">
             <button type="button" class="is-active" data-jobs-filter="all" aria-pressed="true">All <span data-jobs-filter-count="all">0</span></button>
             <button type="button" data-jobs-filter="active" aria-pressed="false">Active <span data-jobs-filter-count="active">0</span></button>
             <button type="button" data-jobs-filter="completed" aria-pressed="false">Completed <span data-jobs-filter-count="completed">0</span></button>
             <button type="button" data-jobs-filter="attention" aria-pressed="false">Attention <span data-jobs-filter-count="attention">0</span></button>
           </div>
-          <label class="jobs-sort-control">Sort <select id="jobs-sort" aria-label="Sort saved jobs"><option value="recent">Recent first</option><option value="title">Title</option><option value="status">Status</option></select></label>
+          <label class="jobs-sort-control">Sort <select id="jobs-sort" aria-label="Sort saved jobs">
+            <option value="recent">Recent first</option>
+            <option value="title">Title</option>
+            <option value="status">Status</option>
+            <option value="pinned">Pinned first</option>
+          </select></label>
         </div>
         <div class="jobs-results-row">
           <div id="jobs-result-summary" class="job-meta" role="status" aria-live="polite"></div>
@@ -433,6 +480,7 @@
         </div>
         <div id="context-dialog-body" class="snapshot-dialog-body"></div>
         <div class="actions">
+          <button type="button" class="ghost" data-discard-context="main" hidden>Discard draft</button>
           <button type="button" id="generate-context-btn" class="ghost">Generate Card</button>
           <button type="button" id="save-context-btn">Save Context</button>
         </div>
@@ -456,8 +504,8 @@
       <form method="dialog" class="dialog-form vision-evidence-dialog-form">
         <div class="panel-head">
           <div>
-            <div class="mini-eyebrow">Visual Evidence</div>
             <h2 id="vision-evidence-dialog-title">Frame Details</h2>
+            <p id="vision-evidence-position" class="job-meta" role="status"></p>
           </div>
           <div class="actions">
             <button type="button" id="vision-evidence-prev" class="ghost">Previous</button>
@@ -506,14 +554,16 @@
         </div>
         <div id="snapshot-dialog-body" class="snapshot-dialog-body"></div>
         <div class="actions">
+          <button type="button" class="ghost" data-discard-context="snapshot" hidden>Discard draft</button>
           <button type="button" id="generate-snapshot-btn" class="ghost">Generate Card</button>
           <button type="button" id="save-snapshot-btn">Save Batch Card</button>
         </div>
       </form>
     </dialog>
 
-    <script src="/static/context_sections.js?v=20261003-ui-care-38"></script>
-    <script src="/static/app.js?v=20261124-audit-3"></script>
-    <script src="/static/modern.js?v=20261124-audit-3"></script>
+    <script src="/static/field_help.js?v=20261125-ux-14"></script>
+    <script src="/static/context_sections.js?v=20261125-ux-14"></script>
+    <script src="/static/app.js?v=20261125-ux-14"></script>
+    <script src="/static/modern.js?v=20261125-ux-14"></script>
   </body>
 </html>

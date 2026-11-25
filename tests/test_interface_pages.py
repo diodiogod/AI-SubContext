@@ -12,6 +12,7 @@ class InterfacePageTests(unittest.TestCase):
         client = TestClient(app)
         cases = {
             "/review/example?from=modern&filter=error": "/?job=example&filter=error#subtitles",
+            "/review/example?from=modern&filter=error&line=32": "/?job=example&filter=error&line=32#subtitles",
             "/prompt-lab?from=modern": "/#prompt-defaults",
             "/prompt-lab?from=modern&job=example": "/?job=example#prompt",
         }

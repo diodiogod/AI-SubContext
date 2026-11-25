@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20261003-ui-care-38" />
-    <link rel="stylesheet" href="/static/modern.css?v=20261124-audit-1" />
+    <link rel="stylesheet" href="/static/app.css?v=20261125-ux-14" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261125-ux-14" />
   </head>
   <body class="tool-page review-page">
     <main class="shell review-shell tool-shell">
@@ -36,22 +36,41 @@
             </div>
             <div class="progress"><div id="review-progress-bar" class="progress-bar" style="width:0%"></div></div>
           </div>
-          <div class="review-filter-row" id="review-page-filters" role="group" aria-label="Filter subtitle lines"></div>
+          <div class="review-filter-row" id="review-page-filters" role="group" aria-label="Filter subtitle lines">
+            <button type="button" class="review-filter filter-all" data-filter="all" aria-pressed="true">All <strong>0</strong></button>
+            <button type="button" class="review-filter filter-flagged" data-filter="flagged" aria-pressed="false">Flagged <strong>0</strong></button>
+            <button type="button" class="review-filter filter-suspect" data-filter="suspect" aria-pressed="false">Suspect <strong>0</strong></button>
+            <button type="button" class="review-filter filter-error" data-filter="error" aria-pressed="false">Error <strong>0</strong></button>
+            <select id="review-more-filters" aria-label="More subtitle filters">
+              <option value="">More filters</option>
+              <option value="suspect" data-compact-filter hidden>Suspect</option>
+              <option value="error" data-compact-filter hidden>Error</option>
+              <option value="fixed">Fixed</option>
+              <option value="edited">Edited</option>
+              <option value="active">Active</option>
+              <option value="pending">Pending</option>
+              <option value="missing">Missing</option>
+              <option value="normal">Normal</option>
+            </select>
+          </div>
           <div class="review-toolbar-actions">
-            <label class="review-search-box">
-              <span class="sr-only">Search subtitles</span>
-              <input id="review-search" type="search" placeholder="Search source, translation, status, reason, or reference" aria-keyshortcuts="/" />
-              <kbd>/</kbd>
-            </label>
-            <button type="button" id="review-prev-flagged" class="ghost">Prev Flagged</button>
-            <button type="button" id="review-next-flagged" class="ghost">Next Flagged</button>
-            <button
-              type="button"
-              id="review-auto-rewrite-next"
-              title="Retranslate all visible suspect or error lines one by one. It uses the current filter and search, and you can stop the run mid-way."
-            >
-              Auto Rewrite All
-            </button>
+            <div class="review-search-box">
+              <label class="sr-only" for="review-search">Search subtitles</label>
+              <input id="review-search" type="search" placeholder="Search subtitles" aria-keyshortcuts="/" autocomplete="off" />
+              <kbd aria-hidden="true">/</kbd>
+              <button type="button" id="review-search-clear" class="ghost review-search-clear" aria-label="Clear subtitle search" hidden>×</button>
+            </div>
+            <div class="review-flagged-actions" role="group" aria-label="Flagged lines">
+              <button type="button" id="review-prev-flagged" class="ghost" aria-label="Previous flagged line" title="Previous flagged line">↑</button>
+              <button type="button" id="review-next-flagged" class="ghost" aria-label="Next flagged line" title="Next flagged line">↓</button>
+              <button type="button" id="review-auto-rewrite-next"
+                title="Retranslate all flagged lines that match the current filter and search, across pages. You can stop the run mid-way.">
+                Auto Rewrite
+              </button>
+            </div>
+            <div class="review-file-actions" id="review-workspace-actions">
+              <button type="button" id="review-download" class="ghost" title="Download the current translated subtitle" disabled>Download SRT</button>
+            </div>
           </div>
         </div>
       </section>
@@ -61,38 +80,56 @@
           <div class="review-table-headbar">
             <div id="review-table-summary" class="job-meta" role="status" aria-live="polite"></div>
             <div class="review-table-tools">
-              <label class="review-jump-control">
-                <span>Line</span>
-                <input id="review-jump-line" type="number" min="1" inputmode="numeric" placeholder="#" aria-label="Jump to subtitle line" />
-              </label>
+              <form class="review-jump-control" id="review-jump-form">
+                <input id="review-jump-line" type="text" placeholder="Line or time" autocomplete="off" autocapitalize="off" spellcheck="false"
+                  aria-label="Jump to a line number or timestamp" aria-describedby="review-jump-feedback"
+                  title="Enter a line number, a time such as 2:30, or a full SRT timestamp" />
+                <button type="submit" class="ghost" aria-label="Go to subtitle line or timestamp">Go</button>
+                <span id="review-jump-feedback" role="status" hidden></span>
+              </form>
               <div class="review-density-control" role="group" aria-label="Subtitle row density">
                 <button type="button" data-review-density="compact" aria-pressed="false">Compact</button>
                 <button type="button" data-review-density="comfortable" aria-pressed="true">Comfortable</button>
               </div>
-              <details class="review-column-menu">
-                <summary>Columns</summary>
-                <div class="review-column-menu-body">
-                  <div id="review-column-controls" class="review-column-controls"></div>
-                  <button type="button" id="review-column-reset" class="ghost">Reset layout</button>
-                </div>
-              </details>
+              <button type="button" id="review-select-lines" class="ghost" aria-pressed="false">Select lines</button>
+              <button type="button" id="review-column-open" class="ghost" aria-haspopup="dialog">Columns</button>
+            </div>
+          </div>
+          <div class="review-selection-bar" id="review-selection-bar" hidden>
+            <span id="review-selection-count" class="job-meta" role="status"></span>
+            <div class="review-selection-actions">
+              <button type="button" class="ghost" id="review-select-page">Select page</button>
+              <button type="button" class="ghost" id="review-clear-selection">Clear</button>
+              <button type="button" id="review-open-selection">Review selection</button>
             </div>
           </div>
           <div class="review-table-wrap">
-            <table class="review-table">
-              <caption class="sr-only">Source and translated subtitle lines. Use Up and Down arrows to move between rows and Enter to open the selected line.</caption>
+            <table class="review-table" role="grid" aria-label="Subtitle cues" aria-describedby="review-table-help" aria-readonly="true" aria-multiselectable="true">
+              <caption id="review-table-help" class="sr-only">Use Up and Down arrows to move between lines and Enter to open the line editor. Hold Shift to select a range.</caption>
               <colgroup id="review-table-columns"></colgroup>
-              <thead>
-                <tr id="review-table-header"></tr>
+              <thead role="rowgroup">
+                <tr id="review-table-header" role="row"></tr>
               </thead>
-              <tbody id="review-table-body">
-                <tr><td colspan="8" class="job-meta">Loading lines...</td></tr>
+              <tbody id="review-table-body" role="rowgroup">
+                <tr role="row"><td colspan="8" role="gridcell" class="job-meta">Loading lines...</td></tr>
               </tbody>
             </table>
           </div>
+          <nav class="review-pagination" id="review-pagination" aria-label="Subtitle list pages" hidden>
+            <button type="button" class="ghost" id="review-previous-page" aria-label="Previous subtitle page">←</button>
+            <span id="review-page-count" class="job-meta"></span>
+            <button type="button" class="ghost" id="review-next-page" aria-label="Next subtitle page">→</button>
+          </nav>
         </section>
 
         <aside class="panel review-side-panel" aria-label="Selected subtitle line editor">
+          <div class="review-mobile-navigation" aria-label="Subtitle editor navigation">
+            <button type="button" class="ghost" id="review-back-to-list">← Lines</button>
+            <div class="review-cue-navigation" role="group" aria-label="Adjacent visible subtitle lines">
+              <button type="button" class="ghost" id="review-previous-line" aria-label="Previous visible line" aria-keyshortcuts="Alt+ArrowUp">↑</button>
+              <button type="button" class="ghost" id="review-next-line" aria-label="Next visible line" aria-keyshortcuts="Alt+ArrowDown">↓</button>
+            </div>
+          </div>
           <div id="review-side-body" class="review-side-body">
             <p class="job-meta">Select a line to review it here.</p>
           </div>
@@ -101,6 +138,45 @@
     </main>
 
     <div id="review-toast" class="workspace-toast" role="status" aria-live="polite" hidden></div>
+
+    <dialog id="review-column-dialog" aria-labelledby="review-column-title">
+      <form method="dialog" class="dialog-form review-column-form" novalidate>
+        <div class="panel-head">
+          <h2 id="review-column-title">Subtitle columns</h2>
+          <button type="submit" class="ghost" autofocus>Done</button>
+        </div>
+        <label class="review-column-view">
+          <input type="checkbox" id="review-narrow-table" />
+          Use a scrollable table on narrow screens
+        </label>
+        <label class="review-column-view">
+          <input type="checkbox" id="review-fit-subtitle" checked />
+          Fit Subtitle column to available width
+        </label>
+        <label class="review-page-size">
+          Lines per page
+          <select id="review-page-size">
+            <option value="50">50</option>
+            <option value="150" selected>150</option>
+            <option value="300">300</option>
+            <option value="0">Show all</option>
+          </select>
+        </label>
+        <label class="review-column-view">
+          <input type="checkbox" id="review-advance-after-edit" checked />
+          Advance after saving or retranslating a line
+        </label>
+        <div class="review-column-view review-dialog-density">
+          <span>Row density</span>
+          <div class="review-density-control" role="group" aria-label="Subtitle row density">
+            <button type="button" data-review-density="compact" aria-pressed="false">Compact</button>
+            <button type="button" data-review-density="comfortable" aria-pressed="true">Comfortable</button>
+          </div>
+        </div>
+        <div id="review-column-controls" class="review-column-controls"></div>
+        <button type="button" id="review-column-reset" class="ghost">Reset layout</button>
+      </form>
+    </dialog>
 
     <dialog id="review-confirm-dialog" class="confirm-dialog" aria-labelledby="review-confirm-title" aria-describedby="review-confirm-message">
       <div class="dialog-form confirm-dialog-form">
@@ -127,14 +203,15 @@
         </div>
         <div id="review-snapshot-body" class="snapshot-dialog-body"></div>
         <div class="actions">
+          <button type="button" id="review-discard-snapshot" class="ghost" hidden>Discard draft</button>
           <button type="button" id="review-generate-snapshot" class="ghost">Generate Card</button>
           <button type="button" id="review-save-snapshot">Save Batch Card</button>
         </div>
       </form>
     </dialog>
 
-    <script src="/static/context_sections.js?v=20261003-ui-care-38"></script>
-    <script src="/static/review.js?v=20261124-audit-3"></script>
-    <script src="/static/modern_shell.js?v=20261003-ui-care-38"></script>
+    <script src="/static/context_sections.js?v=20261125-ux-14"></script>
+    <script src="/static/review.js?v=20261125-ux-14"></script>
+    <script src="/static/modern_shell.js?v=20261125-ux-14"></script>
   </body>
   </html>

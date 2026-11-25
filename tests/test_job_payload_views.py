@@ -369,6 +369,7 @@ class JobPayloadViewTests(unittest.TestCase):
         with patch.object(job_manager, "get_job", return_value=self.job):
             full_job_response = self.client.get(f"/api/jobs/{self.job.id}")
             review_response = self.client.get(f"/api/jobs/{self.job.id}?view=review")
+            prompt_response = self.client.get(f"/api/jobs/{self.job.id}?view=prompt")
 
         self.assertEqual(full_job_response.status_code, 200)
         self.assertIn("visual_frames", full_job_response.json())
@@ -376,6 +377,12 @@ class JobPayloadViewTests(unittest.TestCase):
         self.assertEqual(review_response.status_code, 200)
         self.assertIn("original_lines", review_response.json())
         self.assertNotIn("visual_frames", review_response.json())
+        self.assertEqual(prompt_response.status_code, 200)
+        prompt = prompt_response.json()
+        self.assertEqual(set(prompt), {"settings"})
+        self.assertEqual(prompt["settings"]["max_completion_tokens"], self.job.settings.max_completion_tokens)
+        self.assertEqual(prompt["settings"]["prompt_translation_system"], self.job.settings.prompt_translation_system)
+        self.assertNotIn("api_key", prompt["settings"])
 
         with patch.object(job_manager, "get_job", return_value=self.job):
             batch_response = self.client.get(f"/api/jobs/{self.job.id}/batch-context/1")

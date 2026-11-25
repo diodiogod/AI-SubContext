@@ -94,5 +94,23 @@
         : entry && typeof entry === "object" ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, canonicalize(entry[key])])) : entry;
     return JSON.stringify(canonicalize(value));
   }
-  window.ContextEditorSections = { enhance, refresh, fingerprint };
+  function setBusy(root, busy) {
+    const fields = root?.querySelectorAll(
+      "input, textarea, select, [data-context-add], [data-context-remove], [data-tips-history-toggle], [data-tips-history-apply], [data-tips-history-delete]"
+    ) || [];
+    for (const field of fields) {
+      if (busy && !field.disabled) {
+        field.dataset.contextBusy = "";
+        field.disabled = true;
+      } else if (!busy && field.hasAttribute("data-context-busy")) {
+        field.removeAttribute("data-context-busy");
+        field.disabled = false;
+      }
+    }
+    if (busy) root?.setAttribute("aria-busy", "true");
+    else root?.removeAttribute("aria-busy");
+    const discard = root?.closest("dialog")?.querySelector("[data-discard-context], #review-discard-snapshot");
+    if (discard) discard.disabled = busy;
+  }
+  window.ContextEditorSections = { enhance, refresh, fingerprint, setBusy };
 })();

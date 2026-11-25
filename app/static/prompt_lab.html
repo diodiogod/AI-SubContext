@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20261003-ui-care-38" />
-    <link rel="stylesheet" href="/static/modern.css?v=20261124-audit-1" />
+    <link rel="stylesheet" href="/static/app.css?v=20261125-ux-14" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261125-ux-14" />
   </head>
   <body class="tool-page prompt-lab-page">
     <main class="shell review-shell tool-shell">
@@ -20,14 +20,13 @@
           <div>
             <div class="mini-eyebrow">Prompt Lab</div>
             <h1>Prompt and Runtime Tuning</h1>
-            <div class="job-meta">
-              These settings persist locally and are copied into every new job you create. Existing jobs keep the settings they started with.
-            </div>
+            <div class="job-meta">Saved defaults apply to new jobs.</div>
           </div>
           <div class="actions">
             <div id="prompt-lab-status" class="prompt-lab-save-state" role="status" aria-live="polite">Loading prompt defaults...</div>
             <button type="button" id="prompt-lab-retry" class="ghost" hidden>Retry loading</button>
             <a class="ghost link-button" href="/" data-console-link>Console</a>
+            <button type="button" id="prompt-lab-discard" class="ghost" hidden>Discard edits</button>
             <button type="button" id="prompt-lab-reset" class="ghost">Reset to Defaults</button>
             <button type="button" id="prompt-lab-save">Save Changes</button>
           </div>
@@ -49,16 +48,16 @@
       <form id="prompt-lab-form" class="form-layout">
         <section class="panel form-section">
           <div class="section-head">
-            <div class="mini-eyebrow">Safety Controls</div>
+            <div class="mini-eyebrow">Runtime limits</div>
           </div>
           <div class="field-grid field-grid-controls">
             <label>
               <span class="label-row">Max Output Tokens <span class="info-dot" title="Hard cap for one model response. Lower prevents runaway answers and overthinking. Higher gives the model more room, but increases the chance of giant malformed JSON or long stalls.">?</span></span>
-              <input type="number" id="max_completion_tokens" min="128" max="16000" step="1" />
+              <input type="number" id="max_completion_tokens" min="128" max="16000" step="1" required />
             </label>
             <label>
               <span class="label-row">Request Timeout (s) <span class="info-dot" title="How long one model request may run before the app stops waiting. Local model servers may keep generating after the app times out, so cancel the old generation if retries stall. Increase this for slower local models.">?</span></span>
-              <input type="number" id="request_timeout_seconds" min="15" max="900" step="5" />
+              <input type="number" id="request_timeout_seconds" min="15" max="900" step="1" required />
             </label>
           </div>
         </section>
@@ -127,7 +126,8 @@
 
     </main>
 
-    <script src="/static/prompt_lab.js?v=20261003-ui-care-38"></script>
-    <script src="/static/modern_shell.js?v=20261003-ui-care-38"></script>
+    <script src="/static/field_help.js?v=20261125-ux-14"></script>
+    <script src="/static/prompt_lab.js?v=20261125-ux-14"></script>
+    <script src="/static/modern_shell.js?v=20261125-ux-14"></script>
   </body>
   </html>

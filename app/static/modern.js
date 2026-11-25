@@ -3,6 +3,7 @@
   const assetVersion = new URL(document.currentScript.src).searchParams.get("v") || "";
   const initialWorkspaceJobId = new URLSearchParams(window.location.search).get("job");
   let initialWorkspaceFilter = new URLSearchParams(window.location.search).get("filter");
+  let initialWorkspaceLine = new URLSearchParams(window.location.search).get("line");
 
   document.body.classList.add("modern-ui");
   const shell = document.querySelector(".console-shell");
@@ -24,6 +25,7 @@
       video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3z"/>',
       image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m5 18 5-5 3 3 2-2 4 4"/>',
       help: '<circle cx="12" cy="12" r="9"/><path d="M9.7 9a2.5 2.5 0 1 1 3.3 2.4c-.7.3-1 .8-1 1.6M12 17h.01"/>',
+      more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
       legacy: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M13 8l-4 4 4 4M9 12h8"/>',
     };
     return `<svg class="modern-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths[name] || paths.file}</svg>`;
@@ -34,21 +36,46 @@
   sidebar.innerHTML = `
     <div class="modern-brand"><span>AI</span> SubContext</div>
     <nav class="modern-primary-nav" aria-label="Application">
-      <button type="button" data-modern-view="setup" title="New translation">${icon("plus")} New translation</button>
-      <button type="button" data-modern-view="jobs" title="Saved jobs">${icon("jobs")} Jobs</button>
-      <button type="button" data-modern-view="overview" title="Current job">${icon("current")} Current job</button>
+      <button type="button" data-modern-view="setup" title="New translation" aria-label="New translation" data-mobile-label="New">${icon("plus")} New translation</button>
+      <button type="button" data-modern-view="jobs" title="Saved jobs" aria-label="Saved jobs" data-mobile-label="Jobs">${icon("jobs")} Jobs</button>
+      <button type="button" data-modern-view="overview" title="Current job" aria-label="Current job" data-mobile-label="Current job">${icon("current")} Current job</button>
     </nav>
     <div class="modern-recent-heading">Recent jobs</div>
     <div class="modern-recent-jobs" data-modern-recent-jobs>
       <div class="modern-recent-loading">Loading jobs…</div>
     </div>
     <div class="modern-sidebar-spacer"></div>
-    <nav class="modern-secondary-nav" aria-label="Tools">
+    <button type="button" class="modern-mobile-more" aria-controls="modern-sidebar-tools" aria-expanded="false" data-mobile-label="More" aria-label="More tools">${icon("more")}</button>
+    <nav class="modern-secondary-nav" id="modern-sidebar-tools" aria-label="Tools">
       <button type="button" data-modern-view="prompt" data-modern-prompt-defaults title="Prompt defaults">${icon("prompt")} Prompt defaults</button>
       <button type="button" data-modern-app-settings title="Application settings">${icon("settings")} Application settings</button>
       <a href="/legacy" title="Open legacy interface">${icon("legacy")} Legacy interface</a>
     </nav>
   `;
+
+  const mobileMore = sidebar.querySelector(".modern-mobile-more");
+  const sidebarTools = sidebar.querySelector(".modern-secondary-nav");
+  function setMobileToolsOpen(open, restoreFocus = false) {
+    sidebar.classList.toggle("is-tools-open", open);
+    mobileMore.setAttribute("aria-expanded", String(open));
+    if (restoreFocus) mobileMore.focus();
+  }
+  mobileMore.addEventListener("click", () => setMobileToolsOpen(!sidebar.classList.contains("is-tools-open")));
+  document.addEventListener("click", event => {
+    if (!sidebar.classList.contains("is-tools-open") || mobileMore.contains(event.target)) return;
+    if (!sidebarTools.contains(event.target)) setMobileToolsOpen(false);
+    else if (event.target.closest("[data-modern-view]")) setMobileToolsOpen(false, true);
+  });
+  sidebar.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || !sidebar.classList.contains("is-tools-open")) return;
+    event.stopPropagation();
+    setMobileToolsOpen(false, true);
+  });
+  sidebar.addEventListener("focusout", event => {
+    if (sidebar.classList.contains("is-tools-open") && event.relatedTarget && !sidebar.contains(event.relatedTarget)) {
+      setMobileToolsOpen(false);
+    }
+  });
 
   const topbar = document.createElement("header");
   topbar.className = "modern-topbar";
@@ -104,7 +131,13 @@
 
   const THEME_KEY = "ai-subcontext-modern-theme";
   const systemTheme = window.matchMedia("(prefers-color-scheme: light)");
-  const storedTheme = localStorage.getItem(THEME_KEY) || "system";
+  let themePreference = "system";
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    if (stored === "light" || stored === "dark") themePreference = stored;
+  } catch (_) {
+    // The browser may restrict persistent settings.
+  }
   const applyTheme = theme => {
     const resolved = theme === "system" ? (systemTheme.matches ? "light" : "dark") : theme;
     document.body.dataset.modernTheme = resolved;
@@ -113,17 +146,26 @@
     }
     for (const option of appSettingsDialog.querySelectorAll('input[name="modern-theme"]')) option.checked = option.value === theme;
   };
-  applyTheme(storedTheme);
+  applyTheme(themePreference);
   systemTheme.addEventListener?.("change", () => {
-    if ((localStorage.getItem(THEME_KEY) || "system") === "system") applyTheme("system");
+    if (themePreference === "system") applyTheme("system");
+  });
+  window.addEventListener("storage", event => {
+    if (event.key !== THEME_KEY) return;
+    themePreference = event.newValue === "light" || event.newValue === "dark" ? event.newValue : "system";
+    applyTheme(themePreference);
   });
   appSettingsDialog.addEventListener("change", event => {
     const choice = event.target.closest('input[name="modern-theme"]');
     if (!choice) return;
-    localStorage.setItem(THEME_KEY, choice.value);
-    applyTheme(choice.value);
+    themePreference = choice.value;
+    try { localStorage.setItem(THEME_KEY, themePreference); } catch (_) { /* Keep the current session usable. */ }
+    applyTheme(themePreference);
   });
-  sidebar.querySelector("[data-modern-app-settings]")?.addEventListener("click", () => appSettingsDialog.showModal());
+  sidebar.querySelector("[data-modern-app-settings]")?.addEventListener("click", () => {
+    if (sidebar.classList.contains("is-tools-open")) setMobileToolsOpen(false, true);
+    appSettingsDialog.showModal();
+  });
 
   const toolDeck = document.createElement("section");
   toolDeck.className = "modern-tool-deck";
@@ -160,14 +202,6 @@
   jobSettingsPanel.setAttribute("aria-label", "Current job settings");
   shell.append(jobSettingsPanel);
 
-  for (const link of document.querySelectorAll('.modern-sidebar a[href], .modern-topbar a[href]')) {
-    link.addEventListener("click", event => {
-      event.preventDefault();
-      const destination = new URL(link.getAttribute("href"), window.location.origin);
-      window.location.assign(`${destination.pathname}${destination.search}${destination.hash}`);
-    });
-  }
-
   const viewMeta = {
     overview: ["Active job", "Translation overview"],
     setup: ["Create", "New translation"],
@@ -189,20 +223,43 @@
   let jobSettingsSignature = "";
   const viewScrollPositions = new Map();
   const characterPages = new Map();
+  const characterQueries = new Map();
 
   function paginateCharacters(cast, jobId) {
     const grid = cast.querySelector(".grid-characters");
     if (!grid) return;
     const cards = [...grid.children];
     const pageSize = 4;
-    const pageCount = Math.ceil(cards.length / pageSize);
-    if (pageCount <= 1) return;
+    const savedQuery = characterQueries.get(jobId) || "";
+    if (cards.length <= pageSize && !savedQuery) return;
+    const searchable = cards.map(card => ({
+      card,
+      text: window.normalizeSearchText([card.dataset.characterName, card.dataset.characterRole, card.dataset.characterAliases].join(" ")),
+    }));
+    const search = document.createElement("input");
+    search.type = "search";
+    search.className = "modern-character-search";
+    search.dataset.characterSearch = "";
+    search.placeholder = "Find a character";
+    search.setAttribute("aria-label", "Filter characters by name or alias");
+    search.value = savedQuery;
+    cast.querySelector(".modern-section-heading")?.append(search);
+    const matchStatus = document.createElement("span");
+    matchStatus.className = "sr-only";
+    matchStatus.setAttribute("role", "status");
+    search.after(matchStatus);
+    const empty = document.createElement("p");
+    empty.className = "modern-context-empty";
+    empty.textContent = "No matching characters.";
+    empty.hidden = true;
+    grid.after(empty);
     const pager = document.createElement("nav");
     pager.className = "modern-cast-pager";
     pager.setAttribute("aria-label", "Character sheet pages");
     const previous = document.createElement("button");
     previous.type = "button";
     previous.className = "ghost modern-cast-page-button";
+    previous.dataset.characterPage = "-1";
     previous.textContent = "‹";
     previous.setAttribute("aria-label", "Previous characters");
     const status = document.createElement("span");
@@ -210,36 +267,55 @@
     const next = document.createElement("button");
     next.type = "button";
     next.className = "ghost modern-cast-page-button";
+    next.dataset.characterPage = "1";
     next.textContent = "›";
     next.setAttribute("aria-label", "Next characters");
     pager.append(previous, status, next);
     cast.append(pager);
+    let matches = cards;
+    let pageCount = 0;
     const renderPage = (value, focusCard = false) => {
       const active = document.activeElement;
       const page = Math.max(0, Math.min(value, pageCount - 1));
       characterPages.set(jobId, page);
       // Keep the last page full where possible, like a carousel's final window.
-      const start = Math.min(page * pageSize, cards.length - pageSize);
-      cards.forEach((card, index) => { card.hidden = index < start || index >= start + pageSize; });
-      status.textContent = `${start + 1}–${Math.min(start + pageSize, cards.length)} / ${cards.length}`;
+      const start = Math.max(0, Math.min(page * pageSize, matches.length - pageSize));
+      const showing = new Set(matches.slice(start, start + pageSize));
+      cards.forEach(card => { card.hidden = !showing.has(card); });
+      status.textContent = `${start + 1}–${Math.min(start + pageSize, matches.length)} / ${matches.length}`;
+      pager.hidden = pageCount <= 1;
       previous.disabled = page === 0;
-      next.disabled = page === pageCount - 1;
-      if (focusCard) cards[start].focus();
+      next.disabled = page >= pageCount - 1;
+      if (focusCard) matches[start]?.focus();
       else if (active === previous && previous.disabled) next.focus({ preventScroll: true });
       else if (active === next && next.disabled) previous.focus({ preventScroll: true });
     };
+    const filterCards = page => {
+      const terms = window.normalizeSearchText(search.value).split(" ").filter(Boolean);
+      matches = terms.length ? searchable.filter(item => terms.every(term => item.text.includes(term))).map(item => item.card) : cards;
+      pageCount = Math.ceil(matches.length / pageSize);
+      empty.hidden = matches.length !== 0;
+      const text = terms.length ? `${matches.length} of ${cards.length} character sheets match.` : "";
+      if (matchStatus.textContent !== text) matchStatus.textContent = text;
+      renderPage(page);
+    };
+    search.addEventListener("input", () => {
+      if (search.value) characterQueries.set(jobId, search.value);
+      else characterQueries.delete(jobId);
+      filterCards(0);
+    });
     previous.addEventListener("click", () => renderPage((characterPages.get(jobId) || 0) - 1));
     next.addEventListener("click", () => renderPage((characterPages.get(jobId) || 0) + 1));
     cast.addEventListener("keydown", event => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (pageCount <= 1 || event.target === search || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       event.preventDefault();
       const current = characterPages.get(jobId) || 0;
       const page = event.key === "Home" ? 0 : event.key === "End" ? pageCount - 1
         : current + (event.key === "ArrowRight" ? 1 : -1);
       renderPage(page, grid.contains(event.target));
     });
-    renderPage(characterPages.get(jobId) || 0);
+    filterCards(characterPages.get(jobId) || 0);
   }
 
   function enhanceSetup() {
@@ -250,16 +326,43 @@
     const bannerCopy = setupPanel.querySelector(".panel-banner > div:first-child");
     if (bannerCopy) bannerCopy.innerHTML = '<div class="mini-eyebrow">Create</div><h2>New translation</h2>';
 
-    const stepLabels = ["Files", "Translation", "Engine & context"];
-    setupPanel.querySelectorAll(".workflow-steps span").forEach((step, index) => {
-      const number = step.querySelector("b")?.outerHTML || `<b>${index + 1}</b>`;
-      step.innerHTML = `${number}<em>${stepLabels[index] || step.textContent.trim()}</em>`;
-    });
+    const steps = setupPanel.querySelector(".workflow-steps");
+    if (steps) {
+      const navigation = document.createElement("nav");
+      navigation.className = steps.className;
+      navigation.setAttribute("aria-label", "Jump to a setup section");
+      for (const [label, selector] of [
+        ["Files", ".source-section"],
+        ["Languages", ".translation-section"],
+        ["Engine", ".model-section"],
+        ["Context", ".controls-section"],
+      ]) {
+        const heading = form.querySelector(`${selector} h3`);
+        if (!heading) continue;
+        heading.id = `setup-${label.toLowerCase()}`;
+        heading.tabIndex = -1;
+        const link = document.createElement("a");
+        link.href = `#${heading.id}`;
+        link.textContent = label;
+        link.addEventListener("click", event => {
+          event.preventDefault();
+          heading.focus({ preventScroll: true });
+          heading.scrollIntoView({ block: "start" });
+        });
+        navigation.append(link);
+      }
+      steps.replaceWith(navigation);
+    }
 
     const relabel = (selector, eyebrow, title) => {
       const section = form.querySelector(selector);
       const label = section?.querySelector(".section-title-row > div");
-      if (label) label.innerHTML = `<div class="mini-eyebrow">${eyebrow}</div><h3>${title}</h3>`;
+      if (label) {
+        const eyebrowEl = label.querySelector(".mini-eyebrow");
+        const heading = label.querySelector("h3");
+        if (eyebrowEl) eyebrowEl.textContent = eyebrow;
+        if (heading) heading.textContent = title;
+      }
     };
     relabel(".source-section", "Files", "Add translation files");
     relabel(".translation-section", "Translation", "Language and title");
@@ -277,12 +380,14 @@
     if (dropZone) {
       const input = dropZone.querySelector("input");
       const selected = dropZone.querySelector("#selected-file");
+      const fileInfo = dropZone.querySelector("#source-subtitle-info");
       const content = document.createElement("div");
       content.innerHTML = `<span class="modern-drop-icon">${icon("file")}</span><strong>Source subtitles (.srt)</strong><span>Drag and drop your .srt file here, or click to browse</span><span class="modern-browse-button">Browse files</span><small>Only .srt files are supported.</small>`;
       dropZone.replaceChildren();
       if (input) dropZone.append(input);
       while (content.firstChild) dropZone.append(content.firstChild);
       if (selected) dropZone.append(selected);
+      if (fileInfo) dropZone.append(fileInfo);
     }
 
     const translated = form.querySelector("#translated-drop-zone");
@@ -312,25 +417,15 @@
       statusGroup.append(modelStatus);
       const testStatus = connectionRow.querySelector("#connection-test-result");
       if (testStatus) statusGroup.append(testStatus);
-      const compactStatus = status => {
-        const message = status.textContent.trim();
-        if (message === "Endpoint unavailable") return;
-        status.title = message;
-        status.dataset.fullStatus = message;
-        if (!message || !/(failed|error|unavailable|refused)/i.test(message)) return;
-        status.textContent = "Endpoint unavailable";
-      };
-      const statusObserver = new MutationObserver(records => {
-        for (const record of records) compactStatus(record.target.nodeType === Node.TEXT_NODE ? record.target.parentElement : record.target);
-      });
-      for (const status of statusGroup.children) {
-        compactStatus(status);
-        if (status instanceof Node) statusObserver.observe(status, { childList: true, characterData: true, subtree: true });
-      }
+      statusGroup.setAttribute("role", "status");
     }
 
     const launchActions = form.querySelector(".launch-actions");
-    if (launchActions && launchActions.parentElement !== form) form.append(launchActions);
+    if (launchActions) {
+      const status = form.querySelector("#form-reload-status");
+      if (status) launchActions.prepend(status);
+      if (launchActions.parentElement !== form) form.append(launchActions);
+    }
 
     // Keep the two engine cards together. A spanning files card must not
     // distribute its extra height between the language and engine controls.
@@ -392,11 +487,15 @@
     const renderRows = values => values.map(([label, value]) => `<div><dt>${escapeHtml(String(label))}</dt><dd>${escapeHtml(String(value))}</dd></div>`).join("");
     jobSettingsPanel.innerHTML = `
       <section class="panel modern-settings-card">
-        <div class="modern-settings-intro"><div><span>Configuration snapshot</span><h2>Settings used by this job</h2></div><p>The configuration currently saved with this job.</p></div>
+        <div class="modern-settings-intro"><h2>Job settings</h2><span>Saved configuration</span></div>
         <dl>${renderRows(rows)}</dl>
         ${settings.target_language_tips ? `<div class="modern-settings-language"><h3>Saved language tips</h3><p>${escapeHtml(settings.target_language_tips)}</p></div>` : ""}
         <details class="modern-settings-advanced" ${keepAdvancedOpen ? "open" : ""}><summary>Advanced configuration</summary><dl>${renderRows(advancedRows)}</dl></details>
-        <div class="modern-settings-note"><strong>Prompt configuration saved with this job.</strong><span>The prompt templates and runtime limits used at creation remain part of this job's settings. Resume keeps these saved values. Choose “Resume with prompt defaults” from More actions to adopt newer Prompt Lab values.</span></div>
+        <div class="modern-settings-note">
+          <strong>Saved prompts</strong>
+          <span>Resume uses this job’s saved templates and runtime limits. “Resume with prompt defaults” applies the app’s current defaults.</span>
+          <button type="button" class="ghost small" data-modern-view="prompt">View saved prompts</button>
+        </div>
       </section>`;
   }
 
@@ -405,7 +504,7 @@
     const subtitlesFrame = toolDeck.querySelector(".modern-subtitles-frame");
     if (!jobId) return;
     const workspaceUrl = new URL(`/review/${encodeURIComponent(jobId)}?from=modern`, window.location.origin);
-    localStorage.setItem("ai-subcontext-modern-workspace", workspaceUrl.href);
+    try { localStorage.setItem("ai-subcontext-modern-workspace", workspaceUrl.href); } catch (_) { /* Navigation uses the live job ID. */ }
     const embeddedUrl = new URL(workspaceUrl.href);
     embeddedUrl.searchParams.delete("from");
     embeddedUrl.searchParams.set("embedded", "modern");
@@ -413,6 +512,10 @@
     if (initialWorkspaceFilter && initialWorkspaceJobId === jobId) {
       embeddedUrl.searchParams.set("filter", initialWorkspaceFilter);
       initialWorkspaceFilter = null;
+    }
+    if (initialWorkspaceLine && initialWorkspaceJobId === jobId) {
+      embeddedUrl.searchParams.set("line", initialWorkspaceLine);
+      initialWorkspaceLine = null;
     }
     const currentUrl = subtitlesFrame.getAttribute("src") ? new URL(subtitlesFrame.src) : null;
     // Refreshing the overview must not reload a workspace already open for this job.
@@ -519,8 +622,11 @@
     if (scroller) scroller.scrollTop = characterSheetScroll.cast;
     characterSheetScroll = null;
     requestAnimationFrame(() => {
-      if (characterSheetOpenedByKeyboard && characterSheetTrigger?.isConnected) {
-        characterSheetTrigger.focus({ preventScroll: true });
+      if (characterSheetOpenedByKeyboard && characterSheetTrigger) {
+        const name = characterSheetTrigger.dataset.characterName;
+        const replacement = [...overviewPanel.querySelectorAll(".modern-cast-panel [data-character-name]:not([hidden])")]
+          .find(card => card.dataset.characterName === name);
+        (replacement || overviewPanel.querySelector("[data-character-search]"))?.focus({ preventScroll: true });
       } else if (document.activeElement?.closest?.(".modern-cast-panel .tile-fixed")) {
         document.activeElement.blur();
       }
@@ -540,6 +646,7 @@
 
   function setView(nextView, updateHash = true) {
     const previousView = document.body.dataset.modernView;
+    const previousFocus = document.activeElement;
     if (previousView) viewScrollPositions.set(previousView, window.scrollY);
     const promptJobId = selectedJob?.id || window.modernSelectedJobId || overviewPanel.querySelector("[data-action][data-id]")?.dataset.id;
     const defaultsView = nextView === "prompt-defaults" || (nextView === "prompt" && !promptJobId);
@@ -607,7 +714,20 @@
       nextUrl.hash = view === "prompt" && defaultsView ? "prompt-defaults" : view;
       history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
     }
-    if (view !== previousView) window.scrollTo({ top: viewScrollPositions.get(view) || 0, behavior: "auto" });
+    if (view !== previousView) {
+      window.scrollTo({ top: viewScrollPositions.get(view) || 0, behavior: "auto" });
+      const currentFocus = document.activeElement;
+      if (previousFocus instanceof HTMLElement && previousFocus !== document.body
+          && (currentFocus === previousFocus || currentFocus === document.body)
+          && (!previousFocus.isConnected || !previousFocus.getClientRects().length)) {
+        const destination = [
+          topbar.querySelector('[role="tab"][aria-selected="true"]:not(:disabled)'),
+          sidebar.querySelector('[aria-current="page"]'),
+          toolDeck.querySelector('iframe[aria-hidden="false"]'),
+        ].find(element => element?.getClientRects().length);
+        destination?.focus({ preventScroll: true });
+      }
+    }
   }
 
   document.addEventListener("click", event => {
@@ -675,6 +795,7 @@
       ${job.error ? `<p class="modern-context-error">${escapeHtml(job.error)}</p>` : ""}
       <div class="progress" role="progressbar" aria-label="${review ? "Review" : "Translation"} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${progress}% ${review ? "reviewed" : "translated"}"><div class="progress-bar" style="width:${progress}%"></div></div>
       <div class="modern-context-pending-actions"><button type="button" class="ghost" data-modern-view="subtitles">Open subtitles</button>
+      ${!review && !contextDisabled ? `<button type="button" class="ghost" data-action="edit" data-id="${escapeHtml(job.id)}">Edit context</button>` : ""}
       ${["paused", "failed"].includes(status) ? `<button type="button" class="ghost" data-action="resume" data-id="${escapeHtml(job.id)}">${review ? "Resume review" : "Resume"}</button>` : ""}
       ${status === "processing" ? `<button type="button" class="ghost" data-action="pause" data-id="${escapeHtml(job.id)}">Pause</button>` : ""}
       ${pending ? `<button type="button" class="ghost danger" data-action="stop" data-id="${escapeHtml(job.id)}">Stop job</button>` : ""}</div>
@@ -698,7 +819,10 @@
       window.modernSelectedJobId = jobId;
       selectedJob = job;
       const selectedUrl = new URL(window.location.href);
-      if (selectedUrl.searchParams.get("job") !== job.id) selectedUrl.searchParams.delete("filter");
+      if (selectedUrl.searchParams.get("job") !== job.id) {
+        selectedUrl.searchParams.delete("filter");
+        selectedUrl.searchParams.delete("line");
+      }
       selectedUrl.searchParams.set("job", job.id);
       history.replaceState(null, "", `${selectedUrl.pathname}${selectedUrl.search}${selectedUrl.hash}`);
       setHeaderForJob(job);
@@ -745,6 +869,7 @@
     const url = new URL(window.location.href);
     url.searchParams.delete("job");
     url.searchParams.delete("filter");
+    url.searchParams.delete("line");
     history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
     const view = document.body.dataset.modernView;
     if (["overview", "subtitles", "settings"].includes(view)
@@ -776,7 +901,9 @@
         target.innerHTML = `<div class="modern-recent-loading">No saved jobs yet.</div>`;
         return;
       }
-      for (const job of jobs.slice(0, 8)) {
+      const pinned = jobs.filter(job => window.isJobPinned?.(job.id));
+      const recent = jobs.filter(job => !window.isJobPinned?.(job.id));
+      for (const job of [...pinned, ...recent].slice(0, 8)) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "modern-recent-job";
@@ -788,7 +915,7 @@
         const meta = document.createElement("span");
         const translated = Number(job.translated_count ?? job.translated_line_count ?? job.translated_lines?.length ?? 0);
         const source = Number(job.source_count ?? job.source_line_count ?? job.original_lines?.length ?? 0);
-        meta.textContent = `${translated}/${source} · ${job.status || "saved"}`;
+        meta.textContent = `${window.isJobPinned?.(job.id) ? "★ Pinned · " : ""}${translated}/${source} · ${job.status || "saved"}`;
         button.append(title, meta);
         target.append(button);
       }
@@ -808,6 +935,7 @@
   window.addEventListener("subtitle-studio:jobs-updated", event => {
     if (Array.isArray(event.detail)) renderRecentJobs(event.detail);
   });
+  window.addEventListener("subtitle-studio:job-pins-changed", () => renderRecentJobs(recentJobs));
 
   sidebar.addEventListener("click", event => {
     const jobButton = event.target.closest("[data-job-id]");
@@ -840,7 +968,8 @@
       event.preventDefault();
       const target = new URL(workspaceLink.href, window.location.origin);
       const jobId = decodeURIComponent(target.pathname.split("/").filter(Boolean).pop());
-      void window.openModernWorkspace(jobId, target.searchParams.get("filter") || "all");
+      workspaceLink.closest("dialog[open]")?.close();
+      void window.openModernWorkspace(jobId, target.searchParams.get("filter") || "all", target.searchParams.get("line"));
       return;
     }
     const moreSummary = event.target.closest("#active-job-card .job-more-actions > summary");
@@ -901,22 +1030,21 @@
     details?.setAttribute("id", "modern-context");
     overviewPanel.querySelector(".vision-timeline")?.setAttribute("id", "modern-evidence");
     const editButton = overviewPanel.querySelector('[data-action="edit"]');
-    if (editButton && editButton.parentElement !== details) {
-      editButton.classList.add("modern-reveal-action");
-      details?.append(editButton);
-    }
     const logButton = overviewPanel.querySelector('[data-action="logs"]');
     if (logButton && !logButton.classList.contains("modern-log-button")) {
-      logButton.innerHTML = `<span aria-hidden="true">▤</span><span>Logs</span>`;
+      logButton.textContent = "Logs";
       logButton.classList.add("modern-log-button");
     }
     syncJobTabs();
     const moreMenu = overviewPanel.querySelector(".job-more-actions[data-job-more]");
     if (moreMenu && openActionMenus.has(moreMenu.dataset.jobMore)) moreMenu.open = true;
     const panelHead = overviewPanel.querySelector(":scope > .context-card > .panel-head");
+    const actions = overviewPanel.querySelector(".active-job-actions");
+    if (actions && panelHead && actions.parentElement !== panelHead) panelHead.append(actions);
+    if (logButton && actions && logButton.parentElement !== actions) actions.append(logButton);
     const status = panelHead?.querySelector(":scope > .badge");
     const meta = panelHead?.querySelector(".job-meta");
-    if (status && meta && status.parentElement !== meta) meta.append(status);
+    if (status && meta && status.parentElement !== meta) meta.replaceChildren(status);
 
     const snapshot = details?.querySelector(":scope > .active-context-details-body > .context-card");
     if (snapshot && !snapshot.classList.contains("modern-context-composed")) {
@@ -929,7 +1057,11 @@
 
       const focus = document.createElement("section");
       focus.className = "modern-live-context";
-      focus.innerHTML = `<div class="modern-section-heading"><div><span>Live context</span><h2>What is happening now</h2></div><span class="modern-live-indicator">Current scene</span></div>`;
+      focus.innerHTML = '<div class="modern-section-heading"><h2>Scene context</h2></div>';
+      if (editButton) {
+        editButton.classList.add("small");
+        focus.firstElementChild.append(editButton);
+      }
       if (scene) focus.append(scene);
       else {
         const emptyScene = document.createElement("p");
@@ -943,7 +1075,7 @@
 
       const cast = document.createElement("aside");
       cast.className = "modern-cast-panel";
-      cast.innerHTML = `<div class="modern-section-heading"><div><span>Character sheets</span><h2>People in context</h2></div></div>`;
+      cast.innerHTML = '<div class="modern-section-heading"><h2>Characters</h2></div>';
       if (characters) cast.append(characters);
       else {
         const emptyCast = document.createElement("p");
@@ -1088,7 +1220,7 @@
   }
   window.setModernView = setView;
   window.openModernJob = selectJob;
-  window.openModernWorkspace = (jobId, filter = "all") => {
+  window.openModernWorkspace = (jobId, filter = "all", line = null) => {
     const openWorkspace = () => {
       if (jobId) setWorkspaceForJob(jobId);
       const frame = toolDeck.querySelector(".modern-subtitles-frame");
@@ -1096,12 +1228,16 @@
         const url = new URL(frame.src);
         if (filter && filter !== "all") url.searchParams.set("filter", filter);
         else url.searchParams.delete("filter");
+        if (line) url.searchParams.set("line", line);
+        else url.searchParams.delete("line");
         if (frame.src !== url.href) frame.src = url.href;
       }
       const nextUrl = new URL(window.location.href);
       if (jobId) nextUrl.searchParams.set("job", jobId);
       if (filter && filter !== "all") nextUrl.searchParams.set("filter", filter);
       else nextUrl.searchParams.delete("filter");
+      if (line) nextUrl.searchParams.set("line", line);
+      else nextUrl.searchParams.delete("line");
       nextUrl.hash = "subtitles";
       history.replaceState(null, "", `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
       setView("subtitles", false);

@@ -9,19 +9,29 @@ const handler = source.slice(start, source.indexOf('async function saveReviewedL
 async function check(modern, action, expected) {
   const requests = [];
   const events = [], failures = [];
+  let resolveDefaults;
+  const runtimeDefaultsReady = new Promise(resolve => { resolveDefaults = resolve; });
   const context = vm.createContext({
     openModernJobMenuId: '', openModernInspectorMenu: '',
     fullJobsById: new Map(),
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
     window: { dispatchEvent: event => events.push(event) },
     jobsById: new Map([['paused-job', { status: 'paused' }]]), currentJobs: [], pendingJobActions: new Set(),
+    runtimeDefaultsReady,
     document: { body: { classList: { contains: () => modern } } },
     collectRuntimeOverridePayload: () => ({ prompt_translation_system: 'global template' }),
     fetch: async (...args) => { requests.push(args); return { ok: true }; },
     showConsoleToast(message, tone) { if (tone === "error") failures.push(message); }, fetchJobs: async () => {}, setJobsSyncStatus() {},
   });
   vm.runInContext(handler, context);
-  await context.performAction(action, 'paused-job');
+  const resume = context.performAction(action, 'paused-job');
+  if (modern && action === 'resume') {
+    assert.equal(requests.length, 1, 'Saved-job resume should not wait for global defaults.');
+  } else {
+    assert.equal(requests.length, 0, 'Adopting the defaults should wait for the defaults request.');
+  }
+  resolveDefaults();
+  await resume;
   assert.equal(requests.length, 1);
   assert.equal(requests[0][0], '/api/jobs/paused-job/resume');
   assert.deepEqual(JSON.parse(requests[0][1].body), { runtime_settings: expected });

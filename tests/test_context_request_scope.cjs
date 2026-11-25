@@ -22,6 +22,8 @@ async function check(name, generated, snapshot) {
   const sandbox = {
     editingJobId: 'original', openSnapshotJobId: 'original', openSnapshotBatchIndex: 2,
     contextDialogBody: {}, snapshotDialogBody: {}, contextEditorDrafts: drafts,
+    window: {},
+    jobsById: new Map(),
     fullJobsById: new Map(), reviewJobsById: new Map(),
     contextLanguageTipsDrafts: new Map([['original', 'tips']]),
     saveContextBtn: button(), generateContextBtn: button(), saveSnapshotBtn: button(), generateSnapshotBtn: button(),

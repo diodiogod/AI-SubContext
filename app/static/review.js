@@ -6,7 +6,10 @@ const progressValueEl = document.getElementById("review-progress-value");
 const progressBarEl = document.getElementById("review-progress-bar");
 const refreshBtn = document.getElementById("review-page-refresh");
 const filtersEl = document.getElementById("review-page-filters");
+const moreFiltersEl = document.getElementById("review-more-filters");
 const searchEl = document.getElementById("review-search");
+const searchClearButton = document.getElementById("review-search-clear");
+const downloadReviewButton = document.getElementById("review-download");
 const prevFlaggedBtn = document.getElementById("review-prev-flagged");
 const nextFlaggedBtn = document.getElementById("review-next-flagged");
 const autoRewriteNextBtn = document.getElementById("review-auto-rewrite-next");
@@ -15,10 +18,29 @@ const tableBody = document.getElementById("review-table-body");
 const tableEl = document.querySelector(".review-table");
 const tableHeader = document.getElementById("review-table-header");
 const tableColumns = document.getElementById("review-table-columns");
+const columnDialog = document.getElementById("review-column-dialog");
+const columnOpenBtn = document.getElementById("review-column-open");
+const narrowTableToggle = document.getElementById("review-narrow-table");
+const fitSubtitleToggle = document.getElementById("review-fit-subtitle");
+const pageSizeSelect = document.getElementById("review-page-size");
+const pagination = document.getElementById("review-pagination");
+const previousPageButton = document.getElementById("review-previous-page");
+const nextPageButton = document.getElementById("review-next-page");
+const pageCountLabel = document.getElementById("review-page-count");
+const selectionModeButton = document.getElementById("review-select-lines");
+const selectionBar = document.getElementById("review-selection-bar");
+const selectionCount = document.getElementById("review-selection-count");
+const selectPageButton = document.getElementById("review-select-page");
+const clearSelectionButton = document.getElementById("review-clear-selection");
+const openSelectionButton = document.getElementById("review-open-selection");
 const columnControls = document.getElementById("review-column-controls");
 const columnResetBtn = document.getElementById("review-column-reset");
 const sideBody = document.getElementById("review-side-body");
-const sidePanel = document.querySelector(".review-side-panel");
+const backToListButton = document.getElementById("review-back-to-list");
+const previousLineButton = document.getElementById("review-previous-line");
+const nextLineButton = document.getElementById("review-next-line");
+const compactReview = window.matchMedia("(max-width: 960px)");
+const compactReviewFilters = window.matchMedia("(max-width: 600px)");
 const syncStatusEl = document.getElementById("review-sync-status");
 const toastEl = document.getElementById("review-toast");
 const reviewConfirmDialog = document.getElementById("review-confirm-dialog");
@@ -27,12 +49,18 @@ const reviewConfirmMessage = document.getElementById("review-confirm-message");
 const reviewConfirmCancel = document.getElementById("review-confirm-cancel");
 const reviewConfirmSubmit = document.getElementById("review-confirm-submit");
 const jumpLineEl = document.getElementById("review-jump-line");
+const jumpForm = document.getElementById("review-jump-form");
+const jumpFeedback = document.getElementById("review-jump-feedback");
+const advanceAfterEditToggle = document.getElementById("review-advance-after-edit");
 const densityButtons = [...document.querySelectorAll("[data-review-density]")];
 const snapshotDialog = document.getElementById("review-snapshot-dialog");
 const snapshotTitle = document.getElementById("review-snapshot-title");
 const snapshotBody = document.getElementById("review-snapshot-body");
 const saveSnapshotBtn = document.getElementById("review-save-snapshot");
 const generateSnapshotBtn = document.getElementById("review-generate-snapshot");
+const discardSnapshotBtn = document.getElementById("review-discard-snapshot");
+let batchCardLoadSequence = 0;
+let batchCardLoadController = null;
 
 const returnToModern = new URLSearchParams(window.location.search).get("from") === "modern"
   || document.referrer.endsWith("/modern")
@@ -42,11 +70,14 @@ document.querySelector("[data-console-link]")?.setAttribute("href", returnToMode
 const jobId = window.location.pathname.split("/").filter(Boolean).pop();
 const isEmbeddedWorkspace = new URLSearchParams(window.location.search).get("embedded") === "modern";
 let embeddedWorkspaceVisible = !isEmbeddedWorkspace || window.frameElement?.getAttribute("aria-hidden") !== "true";
-const VALID_REVIEW_FILTERS = new Set(["all", "suspect", "error", "fixed", "edited", "active", "pending", "missing", "normal"]);
+const VALID_REVIEW_FILTERS = new Set(["all", "flagged", "suspect", "error", "fixed", "edited", "active", "pending", "missing", "normal"]);
+const EXTRA_REVIEW_FILTERS = { suspect: "Suspect", error: "Error", fixed: "Fixed", edited: "Edited", active: "Active", pending: "Pending", missing: "Missing", normal: "Normal" };
 const requestedReviewFilter = new URLSearchParams(window.location.search).get("filter");
+let requestedReviewLine = new URLSearchParams(window.location.search).get("line");
 const REVIEW_SCROLL_STATE_KEY = `ai-subcontext-review-scroll-state:${jobId}`;
 const REVIEW_UI_STATE_KEY = `ai-subcontext-review-ui-state:${jobId}`;
 const REVIEW_COLUMN_STATE_KEY = "ai-subcontext-review-columns:v2";
+const REVIEW_NARROW_TABLE_KEY = "ai-subcontext-review-narrow-table";
 const REVIEW_COLUMN_DEFINITIONS = {
   line: { label: "Line", width: 56, visible: true },
   status: { label: "Status", width: 88, visible: true },
@@ -59,14 +90,25 @@ const REVIEW_COLUMN_DEFINITIONS = {
   batch: { label: "Batch", width: 72, visible: false },
 };
 const DEFAULT_REVIEW_COLUMN_ORDER = ["line", "status", "reason", "subtitle", "source", "translation", "time", "refs", "batch"];
+const DEFAULT_REVIEW_PAGE_SIZE = 150;
+const REVIEW_PAGE_SIZES = new Set([50, DEFAULT_REVIEW_PAGE_SIZE, 300, 0]);
+const reviewLinesCache = new WeakMap();
+let reviewFilterRevision = 0;
 let currentJob = null;
 let currentFilter = VALID_REVIEW_FILTERS.has(requestedReviewFilter) ? requestedReviewFilter : "all";
 let currentSearch = "";
+let searchUpdateTimer = null;
+let reviewDownloadPending = false;
 let selectedPosition = null;
+let reviewPageSize = DEFAULT_REVIEW_PAGE_SIZE;
+let advanceAfterEdit = true;
+let selectionMode = false;
+let listScrollTop = 0;
 let openBatchIndex = null;
 let autoRewritePending = false;
 let autoRewriteAbort = false;
 let autoRewriteProgress = null;
+let bulkInstructionDraft = "";
 const transientSuspectResolved = new Set();
 const selectedPositions = new Set();
 let selectionAnchorPosition = null;
@@ -90,17 +132,19 @@ let reviewMutationDepth = 0;
 let reviewConnectionFailed = false;
 let pendingReviewRender = false;
 let toastTimer = null;
-let bulkActionPending = false;
+let bulkActionProgress = null;
 let lineActionPending = false;
 let batchCardOperationToken = 0;
+let reviewFormatUndo = null;
 let pendingReviewConfirmationResolve = null;
 const rawEditorOpenPositions = new Set();
+const rawEditorClosedPositions = new Set();
 
-function setReviewSyncStatus(message, tone = "live") {
+function setReviewSyncStatus(message, tone = "live", detail = message) {
   if (!syncStatusEl) return;
-  syncStatusEl.textContent = message;
-  syncStatusEl.title = message;
-  syncStatusEl.dataset.tone = tone;
+  if (syncStatusEl.textContent !== message) syncStatusEl.textContent = message;
+  if (syncStatusEl.title !== detail) syncStatusEl.title = detail;
+  if (syncStatusEl.dataset.tone !== tone) syncStatusEl.dataset.tone = tone;
 }
 
 function showReviewToast(message, tone = "info") {
@@ -226,20 +270,79 @@ function parseSubtitleFormatting(value) {
   return { valid: true, formatted, html: html.join("") };
 }
 
-function renderSubtitlePreview(value, { compact = false } = {}) {
+function subtitlePlainText(value) {
+  return String(value ?? "").replace(/<\/?\s*(?:b|i|u|font)(?:\s[^>]*?)?\s*>/gi, "");
+}
+
+function parseCueTimestamp(value) {
+  const match = /^(?:(\d+):)?(\d{1,2}):([0-5]\d)(?:[,.](\d{1,3}))?$/.exec(String(value ?? "").trim());
+  if (!match || (match[1] && Number(match[2]) > 59)) return null;
+  const [, hours = "0", minutes, seconds, fraction = ""] = match;
+  const milliseconds = (Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds)) * 1000 + Number(fraction.padEnd(3, "0"));
+  return Number.isSafeInteger(milliseconds) ? milliseconds : null;
+}
+
+const subtitleGraphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+
+function subtitleReadingMetrics(value, startTime, endTime) {
+  const lines = subtitlePlainText(value).trim().split(/\r\n?|\n/);
+  const widths = lines.map(line => {
+    const text = line.trim().normalize("NFC");
+    return Array.from(subtitleGraphemes ? subtitleGraphemes.segment(text) : text).length;
+  });
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  if (!total) return "";
+  const start = parseCueTimestamp(startTime);
+  const end = parseCueTimestamp(endTime);
+  const seconds = start !== null && end !== null ? (end - start) / 1000 : 0;
+  const longest = widths.reduce((max, width) => Math.max(max, width), 0);
+  const count = `${widths.length === 1 ? "1 line" : `${widths.length} lines`} · ${longest} chars max per line`;
+  return seconds > 0 ? `${count} · ${(total / seconds).toFixed(1)} chars/s` : count;
+}
+
+function renderSubtitlePreview(value, { compact = false, language = "" } = {}) {
   const raw = String(value ?? "");
   const parsed = parseSubtitleFormatting(raw);
+  const languageAttribute = language ? ` lang="${escapeHtml(language)}"` : "";
   if (!parsed.valid) {
     return `
-      <div class="subtitle-preview is-broken ${compact ? "compact" : ""}">
+      <div class="subtitle-preview is-broken ${compact ? "compact" : ""}" dir="auto">
         <span class="subtitle-format-warning">broken formatting</span>
-        <code>${escapeHtml(raw)}</code>
+        <code dir="auto"${languageAttribute}>${escapeHtml(raw)}</code>
       </div>
     `;
   }
   // Do not indent this content: white-space: pre-wrap would display template
   // whitespace as extra subtitle lines and change the preview's alignment.
-  return `<div class="subtitle-preview ${parsed.formatted ? "is-formatted" : "is-plain"} ${compact ? "compact" : ""}">${parsed.html}</div>`;
+  return `<div class="subtitle-preview ${parsed.formatted ? "is-formatted" : "is-plain"} ${compact ? "compact" : ""}" dir="auto"${languageAttribute}>${parsed.html}</div>`;
+}
+
+function planSubtitleFormatting(value, start, end, tag) {
+  if (!["b", "i", "u"].includes(tag)) return null;
+  const opening = `<${tag}>`;
+  const closing = `</${tag}>`;
+  const selected = value.slice(start, end);
+  const lower = selected.toLowerCase();
+  let from = start;
+  let to = end;
+  let text = opening + selected + closing;
+  let selectionStart = start + opening.length;
+  let selectionEnd = selectionStart + selected.length;
+  if (lower.startsWith(opening) && lower.endsWith(closing)) {
+    text = selected.slice(opening.length, -closing.length);
+    selectionStart = start;
+    selectionEnd = start + text.length;
+  } else if (value.slice(start - opening.length, start).toLowerCase() === opening
+      && value.slice(end, end + closing.length).toLowerCase() === closing) {
+    from = start - opening.length;
+    to = end + closing.length;
+    text = selected;
+    selectionStart = from;
+    selectionEnd = from + text.length;
+  }
+  const next = value.slice(0, from) + text + value.slice(to);
+  if (!parseSubtitleFormatting(next).valid) return null;
+  return { from, to, text, next, selectionStart, selectionEnd };
 }
 
 function defaultReviewColumnState() {
@@ -247,6 +350,7 @@ function defaultReviewColumnState() {
     key,
     width: REVIEW_COLUMN_DEFINITIONS[key].width,
     visible: REVIEW_COLUMN_DEFINITIONS[key].visible,
+    auto: key === "subtitle",
   }));
 }
 
@@ -256,18 +360,21 @@ function loadReviewColumnState() {
     if (!Array.isArray(saved)) return defaultReviewColumnState();
     const byKey = new Map(saved.map(item => [String(item?.key || ""), item]));
     const orderedKeys = [
-      ...saved.map(item => String(item?.key || "")).filter(key => REVIEW_COLUMN_DEFINITIONS[key]),
+      ...saved.map(item => String(item?.key || "")).filter(key => Object.hasOwn(REVIEW_COLUMN_DEFINITIONS, key)),
       ...DEFAULT_REVIEW_COLUMN_ORDER.filter(key => !byKey.has(key)),
     ];
-    return [...new Set(orderedKeys)].map(key => {
+    const columns = [...new Set(orderedKeys)].map(key => {
       const item = byKey.get(key) || {};
       const definition = REVIEW_COLUMN_DEFINITIONS[key];
+      const width = Math.max(48, Math.min(720, Number(item.width) || definition.width));
       return {
         key,
-        width: Math.max(48, Math.min(720, Number(item.width) || definition.width)),
+        width,
         visible: item.visible === undefined ? definition.visible : Boolean(item.visible),
+        auto: key === "subtitle" && (typeof item.auto === "boolean" ? item.auto : width === definition.width),
       };
     });
+    return columns.some(column => column.visible) ? columns : defaultReviewColumnState();
   } catch (_) {
     return defaultReviewColumnState();
   }
@@ -287,12 +394,13 @@ function visibleReviewColumns() {
 
 function renderColumnControls() {
   if (!columnControls) return;
+  const visibleCount = visibleReviewColumns().length;
   columnControls.innerHTML = reviewColumnState.map((column, index) => {
     const label = REVIEW_COLUMN_DEFINITIONS[column.key].label;
     return `
       <div class="review-column-option">
         <label>
-          <input type="checkbox" data-column-visible="${escapeHtml(column.key)}" ${column.visible ? "checked" : ""} />
+          <input type="checkbox" data-column-visible="${escapeHtml(column.key)}" ${column.visible ? "checked" : ""} ${column.visible && visibleCount === 1 ? "disabled" : ""} />
           <span>${escapeHtml(label)}</span>
         </label>
         <div class="review-column-option-actions">
@@ -300,7 +408,7 @@ function renderColumnControls() {
           <button type="button" class="ghost" data-column-move="right" data-column-key="${escapeHtml(column.key)}" aria-label="Move ${escapeHtml(label)} right" ${index === reviewColumnState.length - 1 ? "disabled" : ""}>→</button>
           <label class="review-column-width-label">
             <span class="sr-only">${escapeHtml(label)} width in pixels</span>
-            <input type="number" data-column-width="${escapeHtml(column.key)}" min="48" max="720" step="8" value="${escapeHtml(String(column.width))}" />
+            <input type="number" data-column-width="${escapeHtml(column.key)}" min="48" max="720" step="1" value="${escapeHtml(String(column.width))}" />
             <span aria-hidden="true">px</span>
           </label>
         </div>
@@ -312,13 +420,13 @@ function renderColumnControls() {
 function renderTableStructure() {
   const columns = visibleReviewColumns();
   if (tableColumns) {
-    tableColumns.innerHTML = columns.map(column => (
-      `<col data-column="${escapeHtml(column.key)}" style="width:${column.width}px" />`
+    tableColumns.innerHTML = (selectionMode ? '<col style="width:42px" />' : "") + columns.map(column => (
+      `<col data-column="${escapeHtml(column.key)}" />`
     )).join("");
   }
   if (tableHeader) {
-    tableHeader.innerHTML = columns.map(column => `
-      <th scope="col" draggable="true" data-column-header="${escapeHtml(column.key)}" title="Drag to reorder">
+    tableHeader.innerHTML = (selectionMode ? '<th role="columnheader" scope="col" class="review-selection-cell"><span class="sr-only">Selected</span></th>' : "") + columns.map(column => `
+      <th scope="col" role="columnheader" draggable="true" data-column-header="${escapeHtml(column.key)}" title="Drag to reorder">
         <span>${escapeHtml(REVIEW_COLUMN_DEFINITIONS[column.key].label)}</span>
         <span
           class="review-column-resizer"
@@ -335,17 +443,48 @@ function renderTableStructure() {
       </th>
     `).join("");
   }
-  if (tableEl) {
-    const totalWidth = columns.reduce((total, column) => total + column.width, 0);
-    tableEl.style.minWidth = `${Math.max(520, totalWidth)}px`;
-  }
+  updateReviewColumnWidths();
   renderColumnControls();
 }
 
-function readScrollState(storageKey) {
-  const raw = sessionStorage.getItem(storageKey);
-  if (!raw) return null;
+function updateReviewColumnWidths() {
+  let totalWidth = selectionMode ? 42 : 0;
+  for (const column of visibleReviewColumns()) {
+    const col = tableColumns?.querySelector(`[data-column="${column.key}"]`);
+    if (col) col.style.width = column.auto ? "" : `${column.width}px`;
+    const handle = tableHeader?.querySelector(`[data-column-resize="${column.key}"]`);
+    handle?.setAttribute("aria-valuenow", String(column.width));
+    if (column.auto) handle?.setAttribute("aria-valuetext", "Fit available width");
+    else handle?.removeAttribute("aria-valuetext");
+    const input = columnControls?.querySelector(`[data-column-width="${column.key}"]`);
+    if (input) input.value = column.width;
+    totalWidth += column.auto ? 240 : column.width;
+  }
+  if (fitSubtitleToggle) fitSubtitleToggle.checked = Boolean(reviewColumnState.find(column => column.key === "subtitle")?.auto);
+  if (tableEl) tableEl.style.minWidth = `${totalWidth}px`;
+}
+
+function reviewColumnResizeStart(column) {
+  if (!column.auto) return column.width;
+  const heading = tableHeader?.querySelector(`[data-column-header="${column.key}"]`);
+  return Math.round(heading?.getBoundingClientRect().width) || column.width;
+}
+
+function applyNarrowTablePreference(enabled, remember = false) {
+  document.body.toggleAttribute("data-review-narrow-table", enabled);
+  if (narrowTableToggle) narrowTableToggle.checked = enabled;
+  if (!remember) return;
   try {
+    localStorage.setItem(REVIEW_NARROW_TABLE_KEY, enabled ? "table" : "cards");
+  } catch (_) {
+    showReviewToast("Layout changed for this session. Browser storage is unavailable.", "warning");
+  }
+}
+
+function readScrollState(storageKey) {
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch (_) {
@@ -362,9 +501,9 @@ function writeScrollState(storageKey, state) {
 }
 
 function readSessionState(storageKey) {
-  const raw = sessionStorage.getItem(storageKey);
-  if (!raw) return null;
   try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch (_) {
@@ -396,9 +535,10 @@ function reviewScrollContainer() {
 }
 
 function saveReviewScrollState() {
+  if (reviewScrollRestorePending) return;
   const tableWrap = reviewScrollContainer();
   writeScrollState(REVIEW_SCROLL_STATE_KEY, {
-    windowScrollTop: window.scrollY || 0,
+    windowScrollTop: document.body.hasAttribute("data-review-mobile-editor") ? listScrollTop : window.scrollY || 0,
     tableScrollTop: tableWrap?.scrollTop || 0,
     tableScrollLeft: tableWrap?.scrollLeft || 0,
     sideScrollTop: sideBody?.scrollTop || 0,
@@ -436,18 +576,24 @@ function captureReviewUiState() {
     currentFilter,
     currentSearch,
     reviewDensity,
+    reviewPageSize,
+    advanceAfterEdit,
+    selectionMode,
     selectedPosition,
     selectedPositions: [...selectedPositions],
+    bulkInstructionDraft,
     selectionAnchorPosition,
     openBatchIndex,
     lineDrafts: [...lineDrafts.entries()],
     instructionDrafts: [...instructionDrafts.entries()],
     contextDrafts: [...contextDrafts.entries()],
     rawEditorOpenPositions: [...rawEditorOpenPositions],
+    rawEditorClosedPositions: [...rawEditorClosedPositions],
   };
 }
 
 function saveReviewUiState() {
+  if (reviewUiRestorePending) return;
   writeSessionState(REVIEW_UI_STATE_KEY, captureReviewUiState());
 }
 
@@ -475,6 +621,12 @@ function restoreReviewUiState() {
   currentSearch = VALID_REVIEW_FILTERS.has(requestedReviewFilter) ? "" : (state.currentSearch || "");
   reviewDensity = state.reviewDensity === "compact" ? "compact" : "comfortable";
   applyReviewDensity();
+  const savedPageSize = Number(state.reviewPageSize);
+  if (REVIEW_PAGE_SIZES.has(savedPageSize)) reviewPageSize = savedPageSize;
+  if (pageSizeSelect) pageSizeSelect.value = String(reviewPageSize);
+  advanceAfterEdit = state.advanceAfterEdit !== false;
+  if (advanceAfterEditToggle) advanceAfterEditToggle.checked = advanceAfterEdit;
+  setSelectionMode(state.selectionMode === true, { render: false });
   if (searchEl) searchEl.value = currentSearch;
   selectedPosition = parseStoredNumber(state.selectedPosition);
   selectedPositions.clear();
@@ -483,8 +635,10 @@ function restoreReviewUiState() {
     if (Number.isFinite(position)) selectedPositions.add(position);
   }
   selectionAnchorPosition = parseStoredNumber(state.selectionAnchorPosition);
+  bulkInstructionDraft = String(state.bulkInstructionDraft || "");
   openBatchIndex = parseStoredPositiveNumber(state.openBatchIndex);
   lineDrafts.clear();
+  reviewFilterRevision += 1;
   for (const [key, value] of Array.isArray(state.lineDrafts) ? state.lineDrafts : []) {
     lineDrafts.set(key, value);
   }
@@ -500,6 +654,10 @@ function restoreReviewUiState() {
   for (const value of Array.isArray(state.rawEditorOpenPositions) ? state.rawEditorOpenPositions : []) {
     const position = Number(value);
     if (Number.isFinite(position)) rawEditorOpenPositions.add(position);
+  }
+  for (const value of Array.isArray(state.rawEditorClosedPositions) ? state.rawEditorClosedPositions : []) {
+    const position = Number(value);
+    if (Number.isFinite(position)) rawEditorClosedPositions.add(position);
   }
 }
 
@@ -932,9 +1090,7 @@ function deriveBatchInfo(job, batchIndex) {
   };
 }
 
-function lineStatus(job, issue, position, translatedMap) {
-  const activePositions = new Set((job.active_batch_positions || []).map(Number));
-  const recoveryPositions = new Set((job.active_recovery_positions || []).map(Number));
+function lineStatus(job, issue, position, translatedMap, activePositions, recoveryPositions) {
   if (recoveryPositions.has(position) && (!issue || issue.status === "suspect")) return "retrying";
   if (issue) return issue.status || "suspect";
   if (activePositions.has(position)) {
@@ -957,19 +1113,23 @@ function lineKey(position) {
 }
 
 function getLines(job) {
+  if (!job) return [];
+  const cached = reviewLinesCache.get(job);
+  if (cached) return cached.lines;
   const sourceMap = new Map((job.original_lines || []).map(line => [Number(line.position), line]));
   const translatedMap = new Map((job.translated_lines || []).map(line => [Number(line.position), line]));
   const issueMap = new Map((job.validation_issues || []).map(issue => [Number(issue.position), issue]));
+  const activePositions = new Set((job.active_batch_positions || []).map(Number));
+  const recoveryPositions = new Set((job.active_recovery_positions || []).map(Number));
   const referenceMap = buildReferenceMap(job);
   const positions = [...new Set([...sourceMap.keys(), ...translatedMap.keys(), ...issueMap.keys()])]
     .filter(Number.isFinite)
     .sort((a, b) => a - b);
-  const translatedTextMap = new Map([...translatedMap].map(([position, line]) => [position, line?.text || ""]));
-  return positions.map(position => {
+  const lines = positions.map(position => {
     const line = sourceMap.get(position) || null;
     const translatedLine = translatedMap.get(position) || null;
     const issue = issueMap.get(position) || null;
-    const status = lineStatus(job, issue, position, translatedTextMap);
+    const status = lineStatus(job, issue, position, translatedMap, activePositions, recoveryPositions);
     const reasonTags = Array.isArray(issue?.reason_codes) && issue.reason_codes.length
       ? [...new Set(issue.reason_codes.map(code => String(code || "").trim()).filter(Boolean))]
       : inferReasonTags(issue);
@@ -980,6 +1140,8 @@ function getLines(job) {
       source_text: line?.text || "",
       start_time: line?.start_time || translatedLine?.start_time || "",
       end_time: line?.end_time || translatedLine?.end_time || "",
+      translated_start_time: translatedLine?.start_time || "",
+      translated_end_time: translatedLine?.end_time || "",
       translated_text: translatedLine?.text || "",
       reference_subtitles: references,
       issue,
@@ -988,11 +1150,37 @@ function getLines(job) {
       batch_index: lineBatchIndex(job, issue, position),
     };
   });
+  reviewLinesCache.set(job, { lines, byPosition: new Map(lines.map(line => [line.position, line])) });
+  return lines;
+}
+
+function getLine(job, position) {
+  getLines(job);
+  return reviewLinesCache.get(job)?.byPosition.get(position) || null;
+}
+
+function normalizeReviewSearch(value) {
+  return String(value ?? "").normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+function searchableSubtitleText(text) {
+  const raw = normalizeReviewSearch(text);
+  const plain = normalizeReviewSearch(subtitlePlainText(text));
+  return raw === plain ? raw : `${raw}\n${plain}`;
 }
 
 function filteredLines(job) {
   const lines = getLines(job);
-  return lines.filter(line => {
+  const search = normalizeReviewSearch(currentSearch);
+  const lineNumber = /^#\s*(\d+)$/.exec(search);
+  if (currentFilter === "all" && !search) return lines;
+  const entry = reviewLinesCache.get(job);
+  const revision = search || currentFilter === "suspect" ? reviewFilterRevision : 0;
+  const cached = entry?.filtered;
+  if (cached?.filter === currentFilter && cached.search === search && cached.revision === revision) return cached.lines;
+  const results = lines.filter(line => {
+    if (currentFilter === "flagged" && !["suspect", "error"].includes(line.status)) return false;
     if (currentFilter === "suspect") {
       const transientResolved = transientSuspectResolved.has(line.position)
         && ["auto_fixed", "manual_fixed"].includes(line.status);
@@ -1005,64 +1193,124 @@ function filteredLines(job) {
     if (currentFilter === "pending" && line.status !== "pending") return false;
     if (currentFilter === "missing" && line.status !== "missing" && !line.reason_tags.includes("missing_output")) return false;
     if (currentFilter === "normal" && line.status !== "normal") return false;
-    if (currentSearch) {
-      const haystack = [
-        line.source_text,
-        lineDrafts.get(lineKey(line.position)) ?? line.translated_text,
-        line.status,
-        line.status.replaceAll("_", " "),
-        statusLabel(line.status),
-        ...line.reason_tags.map(compactReasonLabel),
-        ...line.reference_subtitles.map(item => [item.language, item.filename, item.text, item.alignment_mode].join(" ")),
-      ].join("\n").toLowerCase();
-      if (!haystack.includes(currentSearch.toLowerCase())) return false;
-    }
-    return true;
+    if (!search) return true;
+    if (lineNumber) return line.position + 1 === Number(lineNumber[1]);
+    line.searchText ??= [
+      searchableSubtitleText(line.source_text),
+      normalizeReviewSearch([line.start_time, line.end_time, line.status, statusLabel(line.status), ...line.reason_tags.map(compactReasonLabel)].join(" ")),
+      ...line.reference_subtitles.map(item => normalizeReviewSearch([item.language, item.filename, item.text, item.alignment_mode].join(" "))),
+    ].join("\n");
+    const draft = lineDrafts.get(lineKey(line.position));
+    return line.searchText.includes(search) || (draft === undefined
+      ? (line.searchTranslation ??= searchableSubtitleText(line.translated_text)).includes(search)
+      : searchableSubtitleText(draft).includes(search));
   });
+  if (entry) entry.filtered = { filter: currentFilter, search, revision, lines: results };
+  return results;
 }
 
 function countFilters(job) {
   const lines = getLines(job);
-  return {
-    all: lines.length,
-    suspect: lines.filter(line => line.status === "suspect").length,
-    error: lines.filter(line => line.status === "error").length,
-    fixed: lines.filter(line => ["auto_fixed", "manual_fixed"].includes(line.status)).length,
-    edited: lines.filter(line => line.status === "manual_fixed").length,
-    active: lines.filter(line => ["translating", "provisional", "retrying"].includes(line.status)).length,
-    pending: lines.filter(line => line.status === "pending").length,
-    missing: lines.filter(line => line.status === "missing" || line.reason_tags.includes("missing_output")).length,
-    normal: lines.filter(line => line.status === "normal").length,
-  };
+  const entry = reviewLinesCache.get(job);
+  if (entry?.counts) return entry.counts;
+  const counts = Object.fromEntries([...VALID_REVIEW_FILTERS].map(key => [key, 0]));
+  counts.all = lines.length;
+  for (const line of lines) {
+    if (["suspect", "error", "pending", "normal"].includes(line.status)) counts[line.status] += 1;
+    if (["suspect", "error"].includes(line.status)) counts.flagged += 1;
+    if (["translating", "provisional", "retrying"].includes(line.status)) counts.active += 1;
+    if (["auto_fixed", "manual_fixed"].includes(line.status)) counts.fixed += 1;
+    if (line.status === "manual_fixed") counts.edited += 1;
+    if (line.status === "missing" || line.reason_tags.includes("missing_output")) counts.missing += 1;
+  }
+  if (entry) entry.counts = counts;
+  return counts;
 }
 
 function renderFilters(job) {
   const counts = countFilters(job);
-  const names = [
-    ["all", "All"],
-    ["suspect", "Suspect"],
-    ["error", "Error"],
-    ["fixed", "Fixed"],
-    ["edited", "Edited"],
-    ["active", "Active"],
-    ["pending", "Pending"],
-    ["missing", "Missing"],
-    ["normal", "Normal"],
-  ];
-  filtersEl.innerHTML = names.map(([key, label]) => `
-    <button
-      type="button"
-      class="review-filter filter-${escapeHtml(key)} ${currentFilter === key ? "is-active" : ""}"
-      data-filter="${escapeHtml(key)}"
-      aria-pressed="${currentFilter === key ? "true" : "false"}"
-    >
-      <span>${escapeHtml(label)}</span><strong>${escapeHtml(String(counts[key] || 0))}</strong>
-    </button>
-  `).join("");
+  for (const button of filtersEl.querySelectorAll("[data-filter]")) {
+    const key = button.dataset.filter;
+    const active = currentFilter === key;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+    const count = button.querySelector("strong");
+    if (count.textContent !== String(counts[key])) count.textContent = String(counts[key]);
+  }
+  if (!moreFiltersEl) return;
+  for (const option of moreFiltersEl.options) {
+    if (option.hasAttribute("data-compact-filter")) option.hidden = !compactReviewFilters.matches;
+    const label = EXTRA_REVIEW_FILTERS[option.value];
+    const text = label ? `${label} (${counts[option.value]})` : "";
+    if (text && option.textContent !== text) option.textContent = text;
+  }
+  const selectedOption = [...moreFiltersEl.options].find(option => option.value === currentFilter);
+  const extraFilterActive = Boolean(selectedOption && !selectedOption.hidden);
+  const value = extraFilterActive ? currentFilter : "";
+  if (moreFiltersEl.value !== value) moreFiltersEl.value = value;
+  moreFiltersEl.classList.toggle("is-active", extraFilterActive);
 }
 
 function clearTransientSuspectResolved() {
+  if (transientSuspectResolved.size) reviewFilterRevision += 1;
   transientSuspectResolved.clear();
+}
+
+function changeReviewFilter(filter) {
+  if (!VALID_REVIEW_FILTERS.has(filter)) return;
+  if (currentFilter === "suspect" && filter !== "suspect") clearTransientSuspectResolved();
+  currentFilter = filter;
+  const url = new URL(window.location.href);
+  if (filter === "all") url.searchParams.delete("filter");
+  else url.searchParams.set("filter", filter);
+  window.history.replaceState(null, "", url);
+  if (!currentJob) return;
+  renderAll();
+  tableBody.querySelector(`[data-row-position="${selectedPosition}"]`)?.scrollIntoView({ block: "nearest" });
+}
+
+function syncReviewSearchControl() {
+  searchEl.closest(".review-search-box")?.classList.toggle("has-query", Boolean(searchEl.value));
+  if (searchClearButton) searchClearButton.hidden = !searchEl.value;
+}
+
+function renderReviewSearchResults() {
+  if (searchUpdateTimer !== null) window.clearTimeout(searchUpdateTimer);
+  searchUpdateTimer = null;
+  if (!currentJob) return;
+  updateToolbarState(currentJob);
+  renderTable(currentJob);
+  renderSide(currentJob);
+  scheduleReviewUiSave();
+}
+
+function clearReviewSearch() {
+  currentSearch = "";
+  searchEl.value = "";
+  syncReviewSearchControl();
+}
+
+async function downloadCurrentReview() {
+  if (currentJob?.status !== "completed" || reviewDownloadPending || reviewActionBusy()) return;
+  reviewDownloadPending = true;
+  updateToolbarState(currentJob);
+  try {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/download`);
+    if (!response.ok) throw new Error("The translated subtitle is unavailable.");
+    const { filename, content } = await response.json();
+    const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showReviewToast("Downloading the current subtitle.", "success");
+  } catch (error) {
+    showReviewToast(error?.message || "Could not download the subtitle.", "error");
+  } finally {
+    reviewDownloadPending = false;
+    updateToolbarState(currentJob);
+  }
 }
 
 function updateToolbarState(job) {
@@ -1071,78 +1319,199 @@ function updateToolbarState(job) {
   const flaggedCount = flaggedLines.length;
   const rewriteCount = flaggedLines.filter(line => line.has_source).length;
   if (autoRewriteNextBtn) {
-    autoRewriteNextBtn.disabled = !autoRewritePending && !rewriteCount;
+    autoRewriteNextBtn.disabled = !autoRewritePending && (!rewriteCount || reviewActionBusy());
     autoRewriteNextBtn.textContent = autoRewritePending
       ? `Stop Auto Rewrite${autoRewriteProgress ? ` · ${autoRewriteProgress.current}/${autoRewriteProgress.total}` : ""}`
-      : `Auto Rewrite All${rewriteCount ? ` (${rewriteCount})` : ""}`;
+      : `Auto Rewrite${rewriteCount ? ` (${rewriteCount})` : ""}`;
     if (autoRewritePending) autoRewriteNextBtn.setAttribute("aria-busy", "true");
     else autoRewriteNextBtn.removeAttribute("aria-busy");
   }
-  if (prevFlaggedBtn) prevFlaggedBtn.disabled = !flaggedCount;
-  if (nextFlaggedBtn) nextFlaggedBtn.disabled = !flaggedCount;
+  if (prevFlaggedBtn) prevFlaggedBtn.disabled = !flaggedCount || reviewActionBusy();
+  if (nextFlaggedBtn) nextFlaggedBtn.disabled = !flaggedCount || reviewActionBusy();
+  if (downloadReviewButton) {
+    downloadReviewButton.disabled = job.status !== "completed" || reviewActionBusy() || reviewDownloadPending;
+    downloadReviewButton.title = job.status === "completed" ? "Download the current translated subtitle" : "Available when the job finishes";
+  }
 }
 
-function renderReviewTableCell(columnKey, line, translated, timeLabel) {
-  const emptyTranslation = `<span>${line.status === "pending" ? "Waiting for translation" : (line.status === "translating" ? "Model is translating this line" : "No translation returned")}</span>`;
-  const sourceContent = line.source_text
-    ? renderSubtitlePreview(line.source_text, { compact: true })
-    : `<span class="job-meta">Extra translated cue — no source line</span>`;
-  const content = {
-    line: escapeHtml(String(line.position + 1)),
-    time: `<div class="table-time">${escapeHtml(timeLabel)}</div>`,
-    status: statusBadge(line.status),
-    reason: `<div class="table-reasons">${renderReasonTags(line.reason_tags)}</div>`,
-    subtitle: `
-      <div class="stacked-subtitle-pair">
-        <div class="stacked-subtitle-part source">
-          <span class="stacked-subtitle-label">Source</span>
-          ${sourceContent}
-        </div>
-        <div class="stacked-subtitle-part translation ${translated ? "" : "is-empty"}">
-          <span class="stacked-subtitle-label">Translation</span>
-          ${translated ? renderSubtitlePreview(translated, { compact: true }) : emptyTranslation}
-        </div>
-      </div>
-    `,
-    source: `<div class="table-copy">${sourceContent}</div>`,
-    translation: `<div class="table-copy ${translated ? "" : "is-empty"}">${
-      translated
-        ? renderSubtitlePreview(translated, { compact: true })
-        : emptyTranslation
-    }</div>`,
-    refs: `<div class="table-reference-summary">${summarizeReferenceInline(line.reference_subtitles)}</div>`,
-    batch: escapeHtml(String(line.batch_index)),
-  }[columnKey] ?? "";
-  return `<td data-column-cell="${escapeHtml(columnKey)}">${content}</td>`;
+function renderReviewTableCells(line, columns, { source_language, target_language }) {
+  const translated = lineDrafts.get(lineKey(line.position)) ?? line.translated_text;
+  const keys = columns.map(column => column.key);
+  const hasSource = keys.includes("subtitle") || keys.includes("source");
+  const hasTranslation = keys.includes("subtitle") || keys.includes("translation");
+  const sourceContent = hasSource
+    ? line.source_text ? renderSubtitlePreview(line.source_text, { compact: true, language: source_language }) : '<span class="job-meta">Extra translated cue</span>'
+    : "";
+  const translationContent = hasTranslation
+    ? translated ? renderSubtitlePreview(translated, { compact: true, language: target_language }) : `<span>${emptyTranslationLabel(line.status)}</span>`
+    : "";
+
+  const renderCell = key => {
+    switch (key) {
+      case "line": return `<span class="review-card-label" aria-hidden="true">Line </span>${line.position + 1}`;
+      case "time": return `<div class="table-time">${escapeHtml(line.start_time && line.end_time ? `${line.start_time} – ${line.end_time}` : "—")}</div>`;
+      case "status": return statusBadge(line.status);
+      case "reason": return `<div class="table-reasons">${renderReasonTags(line.reason_tags)}</div>`;
+      case "subtitle": return `
+        <div class="stacked-subtitle-pair">
+          <div class="stacked-subtitle-part source"><span class="stacked-subtitle-label">Source</span>${sourceContent}</div>
+          <div class="stacked-subtitle-part translation ${translated ? "" : "is-empty"}"><span class="stacked-subtitle-label">Translation</span>${translationContent}</div>
+        </div>`;
+      case "source": return `<div class="table-copy"><span class="review-card-label">Source </span>${sourceContent}</div>`;
+      case "translation": return `<div class="table-copy ${translated ? "" : "is-empty"}"><span class="review-card-label">Translation </span>${translationContent}</div>`;
+      case "refs": return `<div class="table-reference-summary">${summarizeReferenceInline(line.reference_subtitles)}</div>`;
+      case "batch": return `<span class="review-card-label">Batch </span>${line.batch_index}`;
+      default: return "";
+    }
+  };
+  const selection = selectionMode
+    ? `<td role="gridcell" class="review-selection-cell"><label>
+        <input type="checkbox" tabindex="-1" data-review-select-row aria-label="Select line ${line.position + 1}" ${selectedPositions.has(line.position) ? "checked" : ""} />
+      </label></td>`
+    : "";
+  return selection + keys.map(key => {
+    const emptyReason = key === "reason" && !line.reason_tags.length;
+    return `<td role="gridcell" data-column-cell="${key}"${emptyReason ? ' class="review-no-reason"' : ""}>${renderCell(key)}</td>`;
+  }).join("");
+}
+
+function emptyTranslationLabel(status) {
+  if (status === "pending") return "Waiting for translation";
+  if (status === "translating") return "Model is translating this line";
+  if (status === "manual_fixed") return "Subtitle removed";
+  return "No translation returned";
+}
+
+function reviewPage(rows) {
+  const size = reviewPageSize || Math.max(1, rows.length);
+  const index = Math.max(0, rows.findIndex(line => line.position === selectedPosition));
+  const page = Math.floor(index / size);
+  return { size, page, start: page * size, count: Math.ceil(rows.length / size) };
+}
+
+function renderPagination(rows, { size, page, start, count }) {
+  if (pagination) pagination.hidden = count <= 1;
+  if (previousPageButton) previousPageButton.disabled = page <= 0;
+  if (nextPageButton) nextPageButton.disabled = page >= count - 1;
+  if (pageCountLabel && count > 1) pageCountLabel.textContent = `Page ${page + 1} of ${count}`;
+  const end = Math.min(start + size, rows.length);
+  const total = rows.length;
+  const references = rows.filter(line => line.reference_subtitles.length).length;
+  const range = count > 1 ? `Lines ${start + 1}–${end} of ${total}` : `${total} ${total === 1 ? "line" : "lines"}`;
+  const summary = references ? `${range} · ${references} with references` : range;
+  if (summaryEl.textContent !== summary) summaryEl.textContent = summary;
+}
+
+function setSelectionMode(enabled, { render = true } = {}) {
+  if (selectionMode === enabled && render) return;
+  selectionMode = enabled;
+  selectionModeButton?.setAttribute("aria-pressed", String(enabled));
+  if (selectionModeButton) selectionModeButton.textContent = enabled ? "Done selecting" : "Select lines";
+  if (selectionBar) selectionBar.hidden = !enabled;
+  renderTableStructure();
+  if (render && currentJob) {
+    if (!enabled) {
+      selectedPositions.clear();
+      selectionAnchorPosition = selectedPosition;
+    }
+    renderAll();
+  }
+}
+
+function updateSelectionControls(rows) {
+  if (!selectionMode) return;
+  const chosen = rows.filter(line => selectedPositions.has(line.position)).length;
+  const hiddenCount = selectedPositions.size - chosen;
+  if (selectionCount) {
+    const label = hiddenCount ? `${chosen} selected · ${hiddenCount} outside filter` : `${chosen} selected`;
+    if (selectionCount.textContent !== label) selectionCount.textContent = label;
+  }
+  if (selectPageButton) selectPageButton.disabled = !rows.length || reviewActionBusy();
+  if (clearSelectionButton) clearSelectionButton.disabled = !selectedPositions.size || reviewActionBusy();
+  if (openSelectionButton) {
+    openSelectionButton.textContent = bulkActionProgress ? "Review progress" : "Review selection";
+    openSelectionButton.disabled = !bulkActionProgress && (!chosen || reviewActionBusy());
+  }
+}
+
+function selectCurrentReviewPage() {
+  if (!currentJob || reviewActionBusy()) return;
+  const rows = filteredLines(currentJob);
+  const { start, size } = reviewPage(rows);
+  for (const line of rows.slice(start, start + size)) selectedPositions.add(line.position);
+  syncRenderedSelection();
+}
+
+function openReviewSelection() {
+  if (!currentJob || (reviewActionBusy() && !bulkActionProgress)) return;
+  if (bulkActionProgress) {
+    if (compactReview.matches) setMobileEditor(true);
+    sideBody.querySelector("h2")?.focus();
+    return;
+  }
+  const lines = selectedVisibleLines(currentJob);
+  if (!lines.length) return;
+  if (!lines.some(line => line.position === selectedPosition)) selectedPosition = lines[0].position;
+  syncRenderedSelection();
+  if (compactReview.matches) setMobileEditor(true);
+  else sideBody.querySelector("h2")?.focus();
+}
+
+function moveReviewPage(direction) {
+  if (!currentJob || reviewActionBusy()) return;
+  const rows = filteredLines(currentJob);
+  const { size, page } = reviewPage(rows);
+  const firstLine = rows[(page + direction) * size];
+  if (!firstLine) return;
+  selectedPosition = firstLine.position;
+  renderTable(currentJob);
+  renderSide(currentJob);
+  const wrap = reviewScrollContainer();
+  if (wrap) wrap.scrollTop = 0;
+  const active = document.activeElement;
+  if (active === previousPageButton && active.disabled) nextPageButton?.focus();
+  if (active === nextPageButton && active.disabled) previousPageButton?.focus();
+  scheduleReviewUiSave();
 }
 
 function renderTable(job) {
-  renderTableStructure();
   const columns = visibleReviewColumns();
   const rows = filteredLines(job);
-  const linesWithReferences = rows.filter(line => line.reference_subtitles.length).length;
-  summaryEl.textContent = `${rows.length} line(s) visible${linesWithReferences ? ` • ${linesWithReferences} with references` : ""}`;
+  updateSelectionControls(rows);
+  const focusedPosition = document.activeElement?.closest("[data-row-position]")?.dataset.rowPosition;
+  tableEl?.setAttribute("aria-rowcount", String(rows.length + 1));
   if (!rows.length) {
-    tableBody.innerHTML = `<tr><td colspan="${Math.max(1, columns.length)}" class="job-meta">No lines in this filter.</td></tr>`;
+    selectedPosition = null;
+    renderPagination(rows, reviewPage(rows));
+    tableBody.innerHTML = `<tr role="row"><td role="gridcell" colspan="${Math.max(1, columns.length + Number(selectionMode))}" class="job-meta review-empty-results">
+      <strong>No matching subtitles</strong>
+      <span>Try another search or filter.</span>
+      <button type="button" class="ghost" id="review-clear-filters">Show all lines</button>
+    </td></tr>`;
     return;
   }
   if (!rows.some(line => line.position === selectedPosition)) {
     selectedPosition = rows[0].position;
   }
-  tableBody.innerHTML = rows.map(line => {
-    const draft = lineDrafts.get(lineKey(line.position));
-    const translated = draft ?? line.translated_text;
-    const timeLabel = line.start_time && line.end_time ? `${line.start_time} - ${line.end_time}` : "-";
+  const page = reviewPage(rows);
+  renderPagination(rows, page);
+  tableBody.innerHTML = rows.slice(page.start, page.start + page.size).map((line, index) => {
     return `
-      <tr class="review-row ${escapeHtml(line.status)} ${selectedPosition === line.position ? "is-selected" : ""} ${selectedPositions.has(line.position) ? "is-marked" : ""}"
+      <tr role="row" class="review-row ${escapeHtml(line.status)} ${selectedPosition === line.position ? "is-selected" : ""} ${selectedPositions.has(line.position) ? "is-marked" : ""}"
           data-row-position="${escapeHtml(String(line.position))}"
+          aria-rowindex="${page.start + index + 2}"
           tabindex="${selectedPosition === line.position ? "0" : "-1"}"
-          aria-selected="${selectedPosition === line.position || selectedPositions.has(line.position) ? "true" : "false"}"
+          aria-selected="${selectedPositions.has(line.position) || (!selectionMode && selectedPosition === line.position) ? "true" : "false"}"
           aria-label="Line ${escapeHtml(String(line.position + 1))}, ${escapeHtml(line.status.replaceAll("_", " "))}">
-        ${columns.map(column => renderReviewTableCell(column.key, line, translated, timeLabel)).join("")}
+        ${renderReviewTableCells(line, columns, job.settings || {})}
       </tr>
     `;
   }).join("");
+  if (focusedPosition !== undefined) {
+    const focus = tableBody.querySelector(`[data-row-position="${focusedPosition}"]`)
+      || tableBody.querySelector(`[data-row-position="${selectedPosition}"]`);
+    focus?.focus({ preventScroll: true });
+  }
 }
 
 function reviewActionMeta(currentText, originalText) {
@@ -1158,30 +1527,61 @@ function reviewActionMeta(currentText, originalText) {
 }
 
 function selectedLine(job) {
-  return getLines(job).find(line => line.position === selectedPosition) || null;
+  return getLine(job, selectedPosition);
 }
 
 function selectedVisibleLines(job) {
-  const visible = new Set(filteredLines(job).map(line => line.position));
-  return getLines(job).filter(line => visible.has(line.position) && selectedPositions.has(line.position));
+  return selectedPositions.size ? filteredLines(job).filter(line => selectedPositions.has(line.position)) : [];
 }
 
 function reviewActionBusy() {
-  return lineActionPending || bulkActionPending || autoRewritePending || batchCardOperationToken !== 0;
+  return lineActionPending || Boolean(bulkActionProgress) || autoRewritePending || batchCardOperationToken !== 0;
+}
+
+function replaceReviewInspector(markup, position) {
+  const active = document.activeElement;
+  const containsFocus = sideBody.contains(active);
+  const focusId = containsFocus ? active.id : "";
+  const samePosition = sideBody.dataset.position === String(position);
+  sideBody.innerHTML = markup;
+  sideBody.dataset.position = String(position);
+  if (!samePosition || !focusId) return;
+  const replacement = document.getElementById(focusId);
+  if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
 }
 
 function renderSide(job) {
   const actionBusy = reviewActionBusy();
   const multiSelectedLines = selectedVisibleLines(job);
+  updateCueNavigation(job, multiSelectedLines.length);
+  if (bulkActionProgress) {
+    const { title, completed, total, stopping } = bulkActionProgress;
+    if (sideBody.dataset.position !== "bulk-progress") {
+      replaceReviewInspector(`
+        <div class="panel-head"><h2 id="workspace-bulk-progress-title" tabindex="-1">${escapeHtml(title)}</h2></div>
+        <div class="review-bulk-progress">
+          <progress aria-label="Selected subtitle progress" max="${total}"></progress>
+          <p class="job-meta" id="workspace-bulk-progress-status" role="status"></p>
+          <button type="button" class="ghost" id="workspace-stop-bulk">Stop after current line</button>
+        </div>
+      `, "bulk-progress");
+    }
+    sideBody.querySelector("progress").value = completed;
+    const status = sideBody.querySelector("#workspace-bulk-progress-status");
+    const text = `${completed} of ${total} processed${stopping ? " · Stopping after the current line…" : ""}`;
+    if (status.textContent !== text) status.textContent = text;
+    sideBody.querySelector("#workspace-stop-bulk").disabled = stopping;
+    return;
+  }
   if (multiSelectedLines.length > 1) {
     const suspectCount = multiSelectedLines.filter(line => line.status === "suspect").length;
     const errorCount = multiSelectedLines.filter(line => line.status === "error").length;
     const fixedCount = multiSelectedLines.filter(line => ["auto_fixed", "manual_fixed"].includes(line.status)).length;
-    sideBody.innerHTML = `
+    replaceReviewInspector(`
       <div class="panel-head">
         <div>
           <div class="mini-eyebrow">Multi Selection</div>
-          <h2>${escapeHtml(String(multiSelectedLines.length))} Lines Selected</h2>
+          <h2 tabindex="-1">${escapeHtml(String(multiSelectedLines.length))} Lines Selected</h2>
         </div>
       </div>
       <div class="review-side-meta">
@@ -1195,65 +1595,94 @@ function renderSide(job) {
       </div>
       <label class="review-instruction">
         <strong>Retranslate Instruction</strong>
-        <input id="workspace-bulk-instruction" type="text" placeholder="Optional instruction for selected lines" />
+        <input id="workspace-bulk-instruction" type="text" value="${escapeHtml(bulkInstructionDraft)}" placeholder="Optional instruction for selected lines" ${actionBusy ? "readonly" : ""} />
       </label>
       <div class="review-actions">
         <button type="button" class="ghost" id="workspace-clear-selection" ${actionBusy ? "disabled" : ""}>Clear Selection</button>
         <button type="button" class="ghost" id="workspace-bulk-retranslate" ${actionBusy ? "disabled aria-busy=\"true\"" : ""}>${actionBusy ? "Working…" : "Retranslate Selected"}</button>
         <button type="button" id="workspace-bulk-resolve" ${actionBusy ? "disabled aria-busy=\"true\"" : ""}>${actionBusy ? "Working…" : "Resolve Selected"}</button>
       </div>
-    `;
+    `, "multiple");
     return;
   }
 
   const line = selectedLine(job);
   if (!line) {
-    sideBody.innerHTML = `<p class="job-meta">Select a line to review it here.</p>`;
+    replaceReviewInspector('<p class="job-meta">Select a line to review it here.</p>', "none");
     return;
   }
   const draft = lineDrafts.get(lineKey(line.position)) ?? line.translated_text;
+  const hasDraft = draft !== line.translated_text;
   const instruction = instructionDrafts.get(lineKey(line.position)) ?? "";
   const action = reviewActionMeta(draft, line.translated_text);
   const notes = line.issue?.notes || [];
   const formattingNeedsAttention = !parseSubtitleFormatting(draft).valid
     || line.reason_tags.includes("formatting_mismatch");
-  sideBody.innerHTML = `
+  const editorOpen = rawEditorOpenPositions.has(line.position)
+    || (formattingNeedsAttention && !rawEditorClosedPositions.has(line.position));
+  const outputStart = line.translated_start_time || line.start_time;
+  const outputEnd = line.translated_end_time || line.end_time;
+  const retimed = outputStart && outputEnd && (outputStart !== line.start_time || outputEnd !== line.end_time);
+  replaceReviewInspector(`
     <div class="panel-head">
       <div>
         <div class="mini-eyebrow">Selected Line</div>
-        <h2>Line ${escapeHtml(String(line.position + 1))}</h2>
+        <h2 id="workspace-selected-line" tabindex="-1">Line ${escapeHtml(String(line.position + 1))}</h2>
       </div>
-      ${statusBadge(line.status)}
+      <div class="review-line-head-actions">
+        ${statusBadge(line.status)}
+        <button type="button" id="workspace-copy-line-link" class="ghost" aria-label="Copy link to line ${line.position + 1}">Copy link</button>
+      </div>
     </div>
     <div class="review-side-meta">
       <span class="job-fact">Batch ${escapeHtml(String(line.batch_index))}</span>
       <span class="job-fact">${escapeHtml(job.settings?.source_language || "src")} → ${escapeHtml(job.settings?.target_language || "tgt")}</span>
-      ${(line.start_time && line.end_time) ? `<span class="job-fact">${escapeHtml(`${line.start_time} - ${line.end_time}`)}</span>` : ""}
+      ${(line.start_time && line.end_time) ? `<span class="job-fact">${retimed ? "Source " : ""}${escapeHtml(`${line.start_time} – ${line.end_time}`)}</span>` : ""}
+      ${retimed ? `<span class="job-fact">Translation ${escapeHtml(`${outputStart} – ${outputEnd}`)}</span>` : ""}
     </div>
     ${line.reason_tags.length ? `<div class="review-reason-row">${renderReasonTags(line.reason_tags)}</div>` : ""}
     <div class="review-source-block">
-      <div class="mini-eyebrow">Source</div>
-      ${line.source_text ? renderSubtitlePreview(line.source_text) : `<p class="job-meta">Extra translated cue — there is no matching source line.</p>`}
+      <div class="review-translation-header">
+        <div class="mini-eyebrow">Source</div>
+        ${line.source_text ? '<button type="button" class="ghost" id="workspace-copy-source" aria-label="Copy source subtitle">Copy</button>' : ""}
+      </div>
+      ${line.source_text ? `<div lang="${escapeHtml(job.settings?.source_language || "")}" dir="auto">${renderSubtitlePreview(line.source_text)}</div>`
+        : '<p class="job-meta">Extra translated cue. There is no matching source line.</p>'}
     </div>
-    ${renderReferenceLines(line.reference_subtitles)}
-    <div class="review-translation-block" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto">
-      <div class="mini-eyebrow">Translation</div>
-      <div id="workspace-translation-preview">${draft ? renderSubtitlePreview(draft) : ""}</div>
+    <div class="review-translation-block">
+      <div class="review-translation-header">
+        <div class="mini-eyebrow">Translation</div>
+        <div class="review-preview-actions">
+          <button type="button" class="ghost" id="workspace-copy-translation" aria-label="Copy translated subtitle" ${draft ? "" : "disabled"}>Copy</button>
+          <button type="button" class="ghost" id="workspace-edit-line" aria-controls="workspace-editor" aria-expanded="${editorOpen}">${editorOpen ? "Hide editor" : "Edit line"}</button>
+        </div>
+      </div>
+      <div id="workspace-translation-preview" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto">${draft ? renderSubtitlePreview(draft) : `<p class="job-meta">${emptyTranslationLabel(line.status)}</p>`}</div>
     </div>
-    <details class="review-raw-editor" data-raw-editor-position="${escapeHtml(String(line.position))}" ${formattingNeedsAttention || rawEditorOpenPositions.has(line.position) ? "open" : ""}>
-      <summary>
-        <span>Formatting & raw text</span>
-        ${formattingNeedsAttention ? `<span class="subtitle-format-warning">check formatting</span>` : ""}
-      </summary>
+    <section class="review-raw-editor" id="workspace-editor" aria-label="Translation editor" ${editorOpen ? "" : "hidden"}>
+      <div class="review-format-tools" role="group" aria-label="Subtitle formatting">
+        <button type="button" class="ghost" data-review-format="b" aria-label="Toggle bold" title="Toggle bold" ${actionBusy ? "disabled" : ""}><b>B</b></button>
+        <button type="button" class="ghost" data-review-format="i" aria-label="Toggle italic" title="Toggle italic" ${actionBusy ? "disabled" : ""}><i>I</i></button>
+        <button type="button" class="ghost" data-review-format="u" aria-label="Toggle underline" title="Toggle underline" ${actionBusy ? "disabled" : ""}><u>U</u></button>
+        <button type="button" class="ghost" id="workspace-format-undo" ${actionBusy ? "disabled" : ""}
+          ${reviewFormatUndo?.position === line.position && reviewFormatUndo.after === draft ? "" : "hidden"}>Undo formatting</button>
+      </div>
       <label class="review-edit">
         <span class="sr-only">Raw translation text</span>
-        <textarea id="workspace-translation" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto">${escapeHtml(draft)}</textarea>
+        <textarea id="workspace-translation" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto"
+          aria-describedby="workspace-selected-line workspace-reading-metrics" ${actionBusy ? "readonly" : ""}>${escapeHtml(draft)}</textarea>
       </label>
-    </details>
+      <div class="review-editor-meta">
+        ${formattingNeedsAttention ? '<span class="subtitle-format-warning">Check formatting</span>' : ""}
+        <span id="workspace-reading-metrics" class="job-meta">${subtitleReadingMetrics(draft, outputStart, outputEnd)}</span>
+        <button type="button" class="ghost" id="workspace-discard-draft" ${actionBusy ? "disabled" : ""} ${hasDraft ? "" : "hidden"}>Discard draft</button>
+      </div>
+    </section>
+    ${line.reference_subtitles.length ? renderReferenceLines(line.reference_subtitles) : ""}
     <div class="review-retranslate-group">
       <label class="review-instruction">
         <strong>Retranslate Instruction</strong>
-        <input id="workspace-instruction" type="text" value="${escapeHtml(instruction)}" placeholder="Optional instruction for this line only" />
+        <input id="workspace-instruction" type="text" value="${escapeHtml(instruction)}" placeholder="Optional" ${actionBusy ? "readonly" : ""} />
       </label>
       <button type="button" class="ghost" id="workspace-retranslate" ${actionBusy || !line.has_source ? "disabled" : ""} ${actionBusy ? "aria-busy=\"true\"" : ""} ${!line.has_source ? "title=\"Extra output has no source cue to retranslate. Edit or remove it instead.\"" : ""}>${actionBusy ? "Working…" : (job.status === "processing" || job.status === "queued" ? "Queue Retranslate" : "Retranslate")}</button>
     </div>
@@ -1264,12 +1693,11 @@ function renderSide(job) {
       ${action.mode === "remove" ? "" : `<button type="button" class="danger ghost" id="workspace-remove" ${actionBusy ? "disabled" : ""}>Remove Subtitle</button>`}
     </div>
     <div class="review-keyboard-hint" aria-label="Keyboard shortcuts">
-      <span><kbd>↑</kbd><kbd>↓</kbd> lines</span>
+      <span><kbd>Alt</kbd><kbd>↑</kbd><kbd>↓</kbd> lines</span>
       <span><kbd>/</kbd> search</span>
       <span><kbd>Ctrl</kbd><kbd>S</kbd> save</span>
     </div>
-    <button type="button" class="ghost review-return-list" data-review-return-list>Back to selected line in list</button>
-  `;
+  `, line.position);
 }
 
 function renderHeader(job) {
@@ -1288,13 +1716,13 @@ function renderHeader(job) {
     const roundedProgress = Math.round(numericProgress);
     const sourceCount = Array.isArray(job.original_lines) ? job.original_lines.length : 0;
     const translatedCount = Array.isArray(job.translated_lines) ? job.translated_lines.length : 0;
-    const lineSummary = sourceCount > 0
-      ? `${translatedCount} of ${sourceCount} lines translated`
-      : "No source lines available";
+    const review = job.job_kind === "review";
+    const lineSummary = review ? `${sourceCount} source lines, ${translatedCount} translated lines`
+      : sourceCount > 0 ? `${translatedCount} of ${sourceCount} lines translated` : "No source lines available";
     const valueText = `${lineSummary}, ${roundedProgress}% complete, ${statusLabel(job.status || "queued")}`;
     progressBarEl.style.width = `${numericProgress}%`;
     progressBarEl.parentElement?.setAttribute("role", "progressbar");
-    progressBarEl.parentElement?.setAttribute("aria-label", "Translation progress");
+    progressBarEl.parentElement?.setAttribute("aria-label", review ? "Validation progress" : "Translation progress");
     progressBarEl.parentElement?.setAttribute("aria-valuemin", "0");
     progressBarEl.parentElement?.setAttribute("aria-valuemax", "100");
     progressBarEl.parentElement?.setAttribute("aria-valuenow", String(roundedProgress));
@@ -1307,6 +1735,7 @@ function renderHeader(job) {
 
 function renderAll() {
   if (!currentJob) return;
+  syncReviewSearchControl();
   renderHeader(currentJob);
   renderFilters(currentJob);
   updateToolbarState(currentJob);
@@ -1321,11 +1750,8 @@ function reviewHasActiveEditor() {
     || activeEditor instanceof HTMLTextAreaElement
     || activeEditor instanceof HTMLSelectElement
     || activeEditor?.getAttribute?.("contenteditable") === "true";
-  return Boolean(isEditable && (
-    activeEditor.closest(".review-header")
-    || activeEditor.closest(".review-side-body")
-    || activeEditor.closest(".review-column-menu")
-  )) || Boolean(snapshotDialog.open) || Boolean(resizingColumn);
+  return Boolean(isEditable && activeEditor.closest(".review-side-body"))
+    || Boolean(snapshotDialog.open) || Boolean(columnDialog?.open) || Boolean(resizingColumn);
 }
 
 function applyFetchedReviewJob() {
@@ -1335,20 +1761,37 @@ function applyFetchedReviewJob() {
   }
   pendingReviewRender = false;
   restoreReviewUiState();
+  const linkedPosition = /^\d+$/.test(requestedReviewLine || "") ? Number(requestedReviewLine) - 1 : null;
+  const linkedLine = linkedPosition === null ? null : getLine(currentJob, linkedPosition);
+  requestedReviewLine = null;
+  if (linkedLine) {
+    clearReviewSearch();
+    if (!VALID_REVIEW_FILTERS.has(requestedReviewFilter) || !filteredLines(currentJob).includes(linkedLine)) {
+      currentFilter = "all";
+      const url = new URL(window.location.href);
+      url.searchParams.delete("filter");
+      window.history.replaceState(null, "", url);
+    }
+    selectedPosition = linkedPosition;
+    selectedPositions.clear();
+    selectionAnchorPosition = linkedPosition;
+    openBatchIndex = null;
+    reviewScrollRestorePending = false;
+  }
   renderAll();
+  if (linkedLine) {
+    tableBody.querySelector(`[data-row-position="${linkedPosition}"]`)?.scrollIntoView({ block: "center" });
+    if (compactReview.matches) setMobileEditor(true);
+  }
   if (openBatchIndex !== null) {
     const batch = deriveBatchInfo(currentJob, openBatchIndex);
     if (batch) {
-      renderSnapshotDialog(currentJob, openBatchIndex);
-      if (!snapshotDialog.open) snapshotDialog.showModal();
+      void loadBatchCard(openBatchIndex);
     } else {
       openBatchIndex = null;
       saveReviewUiState();
       if (snapshotDialog.open) snapshotDialog.close();
     }
-  }
-  if (snapshotDialog.open && openBatchIndex !== null) {
-    renderSnapshotDialog(currentJob, openBatchIndex);
   }
   requestAnimationFrame(() => restoreReviewScrollState());
 }
@@ -1369,10 +1812,19 @@ async function fetchJob({ force = false } = {}) {
     if (sequence !== reviewFetchSequence) return;
     if (!response.ok) {
       if (response.status === 404) {
+        currentJob = null;
+        lastReviewPayload = "";
+        pendingReviewRender = false;
+        if (pagination) pagination.hidden = true;
+        if (downloadReviewButton) downloadReviewButton.disabled = true;
+        for (const button of [prevFlaggedBtn, nextFlaggedBtn, autoRewriteNextBtn]) {
+          if (button) button.disabled = true;
+        }
         titleEl.textContent = "Review Workspace";
         metaEl.textContent = "Job not found";
-        tableBody.innerHTML = `<tr><td colspan="7" class="job-meta">Job not found.</td></tr>`;
+        tableBody.innerHTML = `<tr role="row"><td role="gridcell" colspan="${Math.max(1, visibleReviewColumns().length + Number(selectionMode))}" class="job-meta">Job not found.</td></tr>`;
         sideBody.innerHTML = `<p class="job-meta">This review workspace could not load the job.</p>`;
+        setMobileEditor(false);
         setReviewSyncStatus("Job not found", "error");
         return;
       }
@@ -1389,7 +1841,8 @@ async function fetchJob({ force = false } = {}) {
     if (changed || pendingReviewRender || force) applyFetchedReviewJob();
     const recovered = reviewConnectionFailed;
     reviewConnectionFailed = false;
-    setReviewSyncStatus(pendingReviewRender ? "Update ready · finish editing" : "Live", pendingReviewRender ? "paused" : "live");
+    if (pendingReviewRender) setReviewSyncStatus("Update ready", "paused", "New job data will appear after you leave the editor.");
+    else setReviewSyncStatus("Live");
     if (recovered) showReviewToast("Connection restored. Review data is current.", "success");
   } catch (error) {
     if (error?.name === "AbortError" && !timedOut) return;
@@ -1415,8 +1868,8 @@ function pauseReviewPollingForMutation(message = "Saving…") {
     reviewFetchController?.abort();
     reviewFetchController = null;
     reviewFetchInFlight = false;
+    setReviewSyncStatus(message, "syncing");
   }
-  setReviewSyncStatus(message, "syncing");
 }
 
 function finishReviewMutation({ refresh = true, status = "Live", tone = "live" } = {}) {
@@ -1430,22 +1883,25 @@ function finishReviewMutation({ refresh = true, status = "Live", tone = "live" }
 }
 
 async function saveLine(mode = "save") {
-  if (!currentJob || selectedPosition === null || lineActionPending) return;
+  if (!currentJob || selectedPosition === null || reviewActionBusy()) return;
   lineActionPending = true;
   const currentPosition = selectedPosition;
-  const nextPosition = nextVisibleWorkflowPosition(currentJob, currentPosition);
+  const nextPosition = advanceAfterEdit ? nextVisibleWorkflowPosition(currentJob, currentPosition) : null;
   const priorLine = selectedLine(currentJob);
-  const editorValue = document.getElementById("workspace-translation")?.value || "";
+  const editor = document.getElementById("workspace-translation");
+  const editorValue = editor?.value ?? priorLine?.translated_text ?? "";
+  const restoreEditorFocus = editor && document.activeElement === editor;
+  if (editor) editor.readOnly = true;
   const translation = mode === "remove" ? "" : editorValue;
-  lineDrafts.set(lineKey(currentPosition), translation);
   const actionButton = document.getElementById("workspace-save");
   pauseReviewPollingForMutation(mode === "remove" ? "Removing subtitle…" : "Saving line…");
+  updateToolbarState(currentJob);
   if (actionButton) {
     actionButton.disabled = true;
     actionButton.setAttribute("aria-busy", "true");
   }
-  for (const button of [document.getElementById("workspace-remove"), document.getElementById("workspace-retranslate")]) {
-    if (button) button.disabled = true;
+  for (const button of sideBody.querySelectorAll("#workspace-remove, #workspace-retranslate, #workspace-batch-card, #workspace-discard-draft, #workspace-format-undo, [data-review-format]")) {
+    button.disabled = true;
   }
   try {
     const response = await fetch(`/api/jobs/${jobId}/lines/${currentPosition}?view=review`, {
@@ -1456,7 +1912,6 @@ async function saveLine(mode = "save") {
     if (!response.ok) throw new Error("Could not update subtitle line.");
     currentJob = await response.json();
   } catch (error) {
-    if (mode === "remove") lineDrafts.set(lineKey(currentPosition), editorValue);
     showReviewToast(error?.message || "Could not update subtitle line.", "error");
     setReviewSyncStatus("Changes not saved", "error");
     if (actionButton) {
@@ -1464,7 +1919,10 @@ async function saveLine(mode = "save") {
       actionButton.removeAttribute("aria-busy");
     }
     lineActionPending = false;
+    const refocus = restoreEditorFocus && document.activeElement === editor;
+    updateToolbarState(currentJob);
     renderSide(currentJob);
+    if (refocus) setTranslationEditorOpen(true);
     finishReviewMutation({ refresh: false, status: "Changes not saved", tone: "error" });
     return;
   }
@@ -1472,7 +1930,9 @@ async function saveLine(mode = "save") {
   lineActionPending = false;
   finishReviewMutation();
   lineDrafts.delete(lineKey(currentPosition));
-  const updatedLine = getLines(currentJob).find(line => line.position === currentPosition) || null;
+  reviewFilterRevision += 1;
+  if (reviewFormatUndo?.position === currentPosition) reviewFormatUndo = null;
+  const updatedLine = getLine(currentJob, currentPosition);
   if (
     currentFilter === "suspect"
     && priorLine?.status === "suspect"
@@ -1484,14 +1944,17 @@ async function saveLine(mode = "save") {
   if (selectedPosition === currentPosition && nextPosition !== null && nextPosition !== currentPosition) {
     selectedPosition = nextPosition;
   }
+  const refocus = restoreEditorFocus && document.activeElement === editor;
   renderAll();
   tableBody.querySelector(`[data-row-position="${selectedPosition}"]`)?.scrollIntoView({ block: "nearest" });
+  if (refocus) setTranslationEditorOpen(true);
+  showReviewToast(mode === "remove" ? `Line ${currentPosition + 1} removed.` : `Line ${currentPosition + 1} saved.`, "success");
 }
 
 async function confirmRemoveSelectedSubtitle() {
-  if (!currentJob || selectedPosition === null || lineActionPending) return;
+  if (!currentJob || selectedPosition === null || reviewActionBusy()) return;
   const position = selectedPosition;
-  const line = getLines(currentJob).find(item => item.position === position) || null;
+  const line = getLine(currentJob, position);
   const confirmed = await requestReviewConfirmation({
     title: `Remove subtitle line ${position + 1}?`,
     message: `The translated subtitle text will be cleared from this line. The source timing and source text remain available so you can restore or retranslate it later.${line?.translated_text ? "" : " This line is already empty."}`,
@@ -1503,7 +1966,7 @@ async function confirmRemoveSelectedSubtitle() {
 
 async function saveLineAt(position, text, mode = "save") {
   if (!currentJob) return false;
-  const priorLine = getLines(currentJob).find(line => line.position === position) || null;
+  const priorLine = getLine(currentJob, position);
   let mutationSucceeded = false;
   pauseReviewPollingForMutation("Saving selected lines…");
   try {
@@ -1516,7 +1979,9 @@ async function saveLineAt(position, text, mode = "save") {
     currentJob = await response.json();
     lastReviewPayload = "";
     lineDrafts.delete(lineKey(position));
-    const updatedLine = getLines(currentJob).find(line => line.position === position) || null;
+    reviewFilterRevision += 1;
+    if (reviewFormatUndo?.position === position) reviewFormatUndo = null;
+    const updatedLine = getLine(currentJob, position);
     if (
       currentFilter === "suspect"
       && priorLine?.status === "suspect"
@@ -1524,6 +1989,7 @@ async function saveLineAt(position, text, mode = "save") {
       && ["auto_fixed", "manual_fixed"].includes(updatedLine.status)
     ) {
       transientSuspectResolved.add(updatedLine.position);
+      reviewFilterRevision += 1;
     }
     mutationSucceeded = true;
     return true;
@@ -1541,8 +2007,10 @@ async function saveLineAt(position, text, mode = "save") {
 
 async function retranslateLineAt(position, instruction = "") {
   if (!currentJob || position === null || position === undefined) return false;
-  const nextPosition = nextVisibleWorkflowPosition(currentJob, position);
-  const priorLine = getLines(currentJob).find(line => line.position === position) || null;
+  const nextPosition = advanceAfterEdit && !bulkActionProgress && !autoRewritePending
+    ? nextVisibleWorkflowPosition(currentJob, position)
+    : null;
+  const priorLine = getLine(currentJob, position);
   let mutationSucceeded = false;
   instructionDrafts.set(lineKey(position), instruction);
   pauseReviewPollingForMutation("Retranslating line…");
@@ -1558,7 +2026,7 @@ async function retranslateLineAt(position, instruction = "") {
     currentJob = data.job;
     lastReviewPayload = "";
     instructionDrafts.delete(lineKey(position));
-    const updatedLine = getLines(currentJob).find(line => line.position === position) || null;
+    const updatedLine = getLine(currentJob, position);
     if (
       currentFilter === "suspect"
       && priorLine?.status === "suspect"
@@ -1570,6 +2038,9 @@ async function retranslateLineAt(position, instruction = "") {
     if (selectedPosition === position && nextPosition !== null && nextPosition !== position) selectedPosition = nextPosition;
     renderAll();
     tableBody.querySelector(`[data-row-position="${selectedPosition}"]`)?.scrollIntoView({ block: "nearest" });
+    if (!bulkActionProgress && !autoRewritePending) {
+      showReviewToast(data.message || (data.queued ? "Retranslation queued." : "Retranslation finished."), "success");
+    }
     mutationSucceeded = true;
     return true;
   } catch (error) {
@@ -1590,68 +2061,70 @@ function selectedVisiblePositions(job = currentJob) {
   return [...selectedPositions].filter(position => visible.has(position));
 }
 
-async function bulkResolveSelected() {
-  const positions = selectedVisiblePositions(currentJob);
-  if (!positions.length) return;
-  const button = document.getElementById("workspace-bulk-resolve");
-  if (button) {
-    button.disabled = true;
-    button.textContent = "Resolving...";
-  }
-  bulkActionPending = true;
-  pauseReviewPollingForMutation("Resolving selected lines…");
+async function runBulkReviewAction(positions, { title, successMessage }, mutate) {
+  if (!positions.length || reviewActionBusy()) return;
+  const progress = { title, total: positions.length, completed: 0, stopping: false };
+  const focusProgress = sideBody.contains(document.activeElement);
+  bulkActionProgress = progress;
+  pauseReviewPollingForMutation(`${title}…`);
+  renderAll();
+  if (focusProgress) document.getElementById("workspace-stop-bulk")?.focus();
+  let failedPosition = null;
   try {
     for (const position of positions) {
-      const line = getLines(currentJob).find(item => item.position === position);
-      const text = lineDrafts.get(lineKey(position)) ?? line?.translated_text ?? "";
-      const ok = await saveLineAt(position, text, "resolve");
-      if (!ok) {
-        showReviewToast(`Stopped at line ${position + 1}; earlier successful changes were kept.`, "error");
+      if (progress.stopping) break;
+      if (!await mutate(position)) {
+        failedPosition = position;
         break;
       }
+      progress.completed += 1;
+      setReviewSyncStatus(`${title} · ${progress.completed}/${progress.total}`, "syncing");
+      renderSide(currentJob);
     }
   } finally {
-    bulkActionPending = false;
+    const restoreFocus = sideBody.contains(document.activeElement);
+    bulkActionProgress = null;
     finishReviewMutation();
-    if (button) {
-      button.textContent = "Resolve Selected";
-    }
     renderAll();
+    if (restoreFocus) {
+      const fallback = compactReview.matches ? backToListButton : searchEl;
+      (sideBody.querySelector("h2") || fallback)?.focus();
+    }
+    if (failedPosition !== null) {
+      showReviewToast(`Stopped at line ${failedPosition + 1}. ${progress.completed} of ${progress.total} processed.`, "error");
+    } else if (progress.completed === progress.total) {
+      showReviewToast(successMessage(progress.completed), "success");
+    } else if (progress.stopping) {
+      showReviewToast(`Stopped after ${progress.completed} of ${progress.total} selected lines.`);
+    }
   }
 }
 
+async function bulkResolveSelected() {
+  const positions = selectedVisiblePositions();
+  await runBulkReviewAction(positions, {
+    title: "Resolving selected lines",
+    successMessage: count => `Resolved ${count} subtitle lines.`,
+  }, position => {
+    const line = getLine(currentJob, position);
+    const text = lineDrafts.get(lineKey(position)) ?? line?.translated_text ?? "";
+    return saveLineAt(position, text, "resolve");
+  });
+}
+
 async function bulkRetranslateSelected(extraInstruction = "") {
-  const selected = selectedVisiblePositions(currentJob);
+  if (!currentJob || reviewActionBusy()) return;
+  const selected = selectedVisiblePositions();
   const sourcePositions = new Set(getLines(currentJob).filter(line => line.has_source).map(line => line.position));
   const positions = selected.filter(position => sourcePositions.has(position));
   if (!positions.length) return;
   if (positions.length < selected.length) {
     showReviewToast(`${selected.length - positions.length} extra-output cue(s) skipped because they have no source line.`, "warning");
   }
-  const button = document.getElementById("workspace-bulk-retranslate");
-  const instruction = extraInstruction;
-  if (button) {
-    button.disabled = true;
-    button.textContent = "Retranslating...";
-  }
-  bulkActionPending = true;
-  pauseReviewPollingForMutation("Retranslating selected lines…");
-  try {
-    for (const position of positions) {
-      const ok = await retranslateLineAt(position, instruction);
-      if (!ok) {
-        showReviewToast(`Stopped at line ${position + 1}; earlier successful retranslations were kept.`, "error");
-        break;
-      }
-    }
-  } finally {
-    bulkActionPending = false;
-    finishReviewMutation();
-    if (button) {
-      button.textContent = "Retranslate Selected";
-    }
-    renderAll();
-  }
+  await runBulkReviewAction(positions, {
+    title: "Retranslating selected lines",
+    successMessage: count => `Sent ${count} retranslation requests.`,
+  }, position => retranslateLineAt(position, extraInstruction));
 }
 
 function clearSelectedRows() {
@@ -1662,6 +2135,9 @@ function clearSelectedRows() {
 }
 
 function syncRenderedSelection(focusPosition = null) {
+  if (selectedPosition !== null && !tableBody.querySelector(`[data-row-position="${selectedPosition}"]`)) {
+    renderTable(currentJob);
+  }
   for (const row of tableBody.querySelectorAll("[data-row-position]")) {
     const position = Number(row.dataset.rowPosition);
     const current = position === selectedPosition;
@@ -1669,21 +2145,114 @@ function syncRenderedSelection(focusPosition = null) {
     row.classList.toggle("is-selected", current);
     row.classList.toggle("is-marked", marked);
     row.tabIndex = current ? 0 : -1;
-    row.setAttribute("aria-selected", String(current || marked));
+    row.setAttribute("aria-selected", String(marked || (!selectionMode && current)));
+    const checkbox = row.querySelector("[data-review-select-row]");
+    if (checkbox) checkbox.checked = marked;
   }
+  updateSelectionControls(filteredLines(currentJob));
   renderSide(currentJob);
   if (sideBody) sideBody.scrollTop = 0;
   scheduleReviewUiSave();
-  requestAnimationFrame(() => {
-    if (focusPosition === null) return;
+  if (focusPosition !== null) {
     tableBody.querySelector(`[data-row-position="${focusPosition}"]`)?.focus({ preventScroll: true });
-  });
+  }
 }
 
-function applyRowSelection(position, event) {
+function setMobileEditor(open) {
+  if (open && !compactReview.matches) return;
+  const wasOpen = document.body.hasAttribute("data-review-mobile-editor");
+  if (wasOpen === open) return;
+  if (open) listScrollTop = window.scrollY;
+  document.body.toggleAttribute("data-review-mobile-editor", open);
+  if (open) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    backToListButton?.focus({ preventScroll: true });
+    return;
+  }
+  window.scrollTo({ top: listScrollTop, behavior: "instant" });
+  const row = tableBody.querySelector(`[data-row-position="${selectedPosition}"]`);
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: "nearest" });
+}
+
+function setTranslationEditorOpen(open) {
+  const editor = document.getElementById("workspace-editor");
+  const button = document.getElementById("workspace-edit-line");
+  if (!editor || !button || selectedPosition === null) return;
+  const position = selectedPosition;
+  if (open) {
+    rawEditorOpenPositions.add(position);
+    rawEditorClosedPositions.delete(position);
+  } else {
+    rawEditorOpenPositions.delete(position);
+    rawEditorClosedPositions.add(position);
+  }
+  editor.hidden = !open;
+  button.textContent = open ? "Hide editor" : "Edit line";
+  button.setAttribute("aria-expanded", String(open));
+  if (open) document.getElementById("workspace-translation")?.focus();
+  scheduleReviewUiSave();
+}
+
+function applyReviewFormatting(tag) {
+  const line = selectedLine(currentJob);
+  const editor = document.getElementById("workspace-translation");
+  if (!line || !editor || editor.readOnly || reviewActionBusy()) return;
+  const { value, selectionStart, selectionEnd } = editor;
+  const change = planSubtitleFormatting(value, selectionStart, selectionEnd, tag);
+  if (!change) {
+    showReviewToast("That selection would leave the subtitle formatting invalid.", "warning");
+    editor.focus();
+    return;
+  }
+  reviewFormatUndo = { position: line.position, before: value, after: change.next, selectionStart, selectionEnd };
+  editor.setRangeText(change.text, change.from, change.to);
+  editor.focus();
+  editor.setSelectionRange(change.selectionStart, change.selectionEnd);
+  updateSubtitleDraft(line, editor.value);
+}
+
+function undoReviewFormatting() {
+  const line = selectedLine(currentJob);
+  const editor = document.getElementById("workspace-translation");
+  const undo = reviewFormatUndo;
+  if (!line || !editor || !undo || editor.readOnly || reviewActionBusy()
+      || undo.position !== line.position || undo.after !== editor.value) return false;
+  reviewFormatUndo = null;
+  editor.value = undo.before;
+  editor.focus();
+  editor.setSelectionRange(undo.selectionStart, undo.selectionEnd);
+  updateSubtitleDraft(line, editor.value);
+  return true;
+}
+
+function updateCueNavigation(job, selectionSize) {
+  const rows = filteredLines(job);
+  const index = rows.findIndex(line => line.position === selectedPosition);
+  const unavailable = selectionSize > 1 || reviewActionBusy();
+  if (previousLineButton) previousLineButton.disabled = unavailable || index <= 0;
+  if (nextLineButton) nextLineButton.disabled = unavailable || index < 0 || index >= rows.length - 1;
+}
+
+function moveToAdjacentCue(direction, { keyboard = false } = {}) {
+  if (reviewActionBusy() || !currentJob || selectedVisiblePositions().length > 1) return;
+  const rows = filteredLines(currentJob);
+  const index = rows.findIndex(line => line.position === selectedPosition);
+  const next = rows[index + direction];
+  if (index < 0 || !next) return;
+  const previousFocus = keyboard && sideBody.contains(document.activeElement) ? document.activeElement.id : "";
+  selectedPosition = next.position;
+  selectedPositions.clear();
+  selectionAnchorPosition = selectedPosition;
+  syncRenderedSelection();
+  if (previousFocus === "workspace-translation") setTranslationEditorOpen(true);
+  else if (previousFocus) (document.getElementById(previousFocus) || sideBody.querySelector("h2"))?.focus();
+}
+
+function applyRowSelection(position, event, { toggle = false } = {}) {
   if (reviewActionBusy()) return;
-  const rows = [...tableBody.querySelectorAll("[data-row-position]")].map(row => Number(row.dataset.rowPosition));
-  const isToggle = event.metaKey || event.ctrlKey;
+  const rows = filteredLines(currentJob).map(line => line.position);
+  const isToggle = toggle || event.metaKey || event.ctrlKey;
   const isRange = event.shiftKey;
 
   if (isRange && selectionAnchorPosition !== null) {
@@ -1715,60 +2284,133 @@ function applyRowSelection(position, event) {
   }
 
   selectedPosition = position;
-  syncRenderedSelection(position);
-  requestAnimationFrame(() => {
-    const selectedRow = tableBody.querySelector(`[data-row-position="${position}"]`);
-    if (window.matchMedia("(max-width: 960px)").matches && event.type === "click") {
-      sidePanel?.scrollIntoView({ block: "start", behavior: "smooth" });
-    }
-  });
+  const openEditor = (event.type === "click" || event.key === "Enter") && !isToggle && !isRange;
+  const mobileEditor = openEditor && compactReview.matches;
+  syncRenderedSelection(mobileEditor || event.key === "Enter" ? null : position);
+  if (mobileEditor) setMobileEditor(true);
+  if (event.key === "Enter" && openEditor) setTranslationEditorOpen(true);
 }
 
-function jumpToLine(rawLine) {
-  if (!currentJob) return;
-  const lineNumber = Number(rawLine);
-  const position = Math.trunc(lineNumber) - 1;
-  const exists = getLines(currentJob).some(line => Number(line.position) === position);
-  if (!Number.isFinite(position) || position < 0 || !exists) {
-    showReviewToast(`Line ${rawLine || "?"} is outside this subtitle.`, "error");
+function lineAtReviewTime(job, milliseconds) {
+  let nearest = null;
+  let distance = Infinity;
+  for (const line of getLines(job)) {
+    const start = parseCueTimestamp(line.translated_start_time || line.start_time);
+    const end = parseCueTimestamp(line.translated_end_time || line.end_time);
+    if (start === null || end === null || end < start) continue;
+    if (milliseconds >= start && milliseconds < end) return { line, exact: true };
+    const gap = Math.min(Math.abs(milliseconds - start), Math.abs(milliseconds - end));
+    if (gap < distance) {
+      nearest = line;
+      distance = gap;
+    }
+  }
+  return { line: nearest, exact: false };
+}
+
+function jumpToLine(value) {
+  if (!currentJob || reviewActionBusy()) return;
+  const query = String(value ?? "").trim();
+  const lineNumber = /^#?(\d+)$/.exec(query);
+  const time = parseCueTimestamp(query);
+  const result = time !== null
+    ? lineAtReviewTime(currentJob, time)
+    : { line: lineNumber ? getLine(currentJob, Number(lineNumber[1]) - 1) : null, exact: true };
+  if (!result.line) {
+    const message = lineNumber ? `Line ${lineNumber[1]} is outside this subtitle.`
+      : time !== null ? "This file does not have any subtitle timestamps."
+      : "Enter a line number or timestamp, such as 2:30.";
+    setJumpFeedback(message);
     jumpLineEl?.focus();
     return;
   }
-  if (currentFilter !== "all" || currentSearch) {
+  setJumpFeedback();
+  const { position } = result.line;
+  const outsideFilter = !filteredLines(currentJob).includes(result.line);
+  if (outsideFilter) {
+    clearReviewSearch();
+    if (currentFilter === "suspect") clearTransientSuspectResolved();
     currentFilter = "all";
-    currentSearch = "";
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete("filter");
     window.history.replaceState(null, "", nextUrl);
-    if (searchEl) searchEl.value = "";
-    showReviewToast("Cleared the current filter to reveal that line.");
   }
+  if (!result.exact) showReviewToast(`No subtitle at ${query}. Jumped to the nearest line.`);
+  else if (outsideFilter) showReviewToast("Cleared the current filter to reveal that line.");
   selectedPosition = position;
-  selectedPositions.clear();
-  selectedPositions.add(position);
-  selectionAnchorPosition = position;
+  if (!selectionMode) {
+    selectedPositions.clear();
+    selectedPositions.add(position);
+    selectionAnchorPosition = position;
+  }
   renderAll();
   requestAnimationFrame(() => {
     const row = tableBody.querySelector(`[data-row-position="${position}"]`);
-    row?.scrollIntoView({ block: "center", behavior: "smooth" });
+    row?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     row?.focus({ preventScroll: true });
   });
 }
 
+function setJumpFeedback(message = "") {
+  if (jumpFeedback) {
+    jumpFeedback.textContent = message;
+    jumpFeedback.hidden = !message;
+  }
+  if (message) jumpLineEl?.setAttribute("aria-invalid", "true");
+  else jumpLineEl?.removeAttribute("aria-invalid");
+}
+
 async function retranslateLine() {
-  if (!currentJob || selectedPosition === null || lineActionPending) return;
+  if (!currentJob || selectedPosition === null || reviewActionBusy()) return;
   if (!selectedLine(currentJob)?.has_source) {
     showReviewToast("This extra output has no source cue to retranslate. Edit or remove it instead.", "warning");
     return;
   }
   const instruction = document.getElementById("workspace-instruction")?.value || "";
   lineActionPending = true;
+  updateToolbarState(currentJob);
   renderSide(currentJob);
   try {
     await retranslateLineAt(selectedPosition, instruction);
   } finally {
     lineActionPending = false;
+    updateToolbarState(currentJob);
     renderSide(currentJob);
+  }
+}
+
+async function copyReviewLineLink() {
+  if (selectedPosition === null) return;
+  const position = selectedPosition;
+  const url = new URL(`/review/${encodeURIComponent(jobId)}`, window.location.origin);
+  url.searchParams.set("line", String(position + 1));
+  if (isEmbeddedWorkspace || returnToModern) url.searchParams.set("from", "modern");
+  await copyReviewValue(url.href, `Link to line ${position + 1} copied.`, `Link to subtitle line ${position + 1}`);
+}
+
+async function copyReviewValue(value, successMessage, label) {
+  if (!value || selectedPosition === null) return;
+  const position = selectedPosition;
+  const visibleCueUnchanged = () => selectedPosition === position && sideBody.dataset.position === String(position);
+  try {
+    await navigator.clipboard.writeText(value);
+    if (!visibleCueUnchanged()) return;
+    document.getElementById("workspace-copy-fallback")?.remove();
+    showReviewToast(successMessage, "success");
+  } catch (_) {
+    if (!visibleCueUnchanged()) return;
+    const field = document.getElementById("workspace-copy-fallback") || document.createElement("textarea");
+    field.id = "workspace-copy-fallback";
+    field.readOnly = true;
+    field.rows = 2;
+    field.dir = "auto";
+    field.value = value;
+    field.setAttribute("aria-label", label);
+    const header = sideBody.querySelector(".panel-head");
+    if (!field.isConnected) header?.after(field);
+    field.focus();
+    field.select();
+    showReviewToast("Use your browser’s Copy command to copy the selected text.");
   }
 }
 
@@ -1783,6 +2425,7 @@ function renderSnapshotDialog(job, batchIndex) {
     snapshotBody.innerHTML = `<p class="job-meta">No batch data available.</p>`;
     saveSnapshotBtn.disabled = true;
     generateSnapshotBtn.disabled = true;
+    discardSnapshotBtn.hidden = true;
     return;
   }
   const draftKey = snapshotDraftKey(batchIndex);
@@ -1803,12 +2446,15 @@ function renderSnapshotDialog(job, batchIndex) {
   `);
   const operationPending = batchCardOperationToken !== 0;
   window.ContextEditorSections?.enhance(snapshotBody, "workspace-snapshot");
+  window.ContextEditorSections?.setBusy(snapshotBody, operationPending);
   saveSnapshotBtn.disabled = operationPending;
   generateSnapshotBtn.disabled = operationPending;
   updateBatchContextDraftState();
 }
 
 function updateBatchContextDraftState() {
+  const dirty = openBatchIndex !== null && contextDrafts.has(snapshotDraftKey(openBatchIndex));
+  discardSnapshotBtn.hidden = !dirty;
   if (!document.body.matches(".modern-embedded-tool, .modern-tool-ui")) return;
   const actions = snapshotDialog.querySelector(".dialog-form > .actions");
   if (!actions) return;
@@ -1819,7 +2465,6 @@ function updateBatchContextDraftState() {
     status.setAttribute("role", "status");
     actions.prepend(status);
   }
-  const dirty = openBatchIndex !== null && contextDrafts.has(snapshotDraftKey(openBatchIndex));
   status.textContent = dirty ? "Unsaved draft" : "No unsaved changes";
   status.dataset.dirty = String(dirty);
 }
@@ -1836,33 +2481,58 @@ function rememberBatchContextDraft(scope) {
   scheduleReviewUiSave();
 }
 
-async function openSelectedBatchCard() {
+function openSelectedBatchCard() {
   const line = selectedLine(currentJob);
-  if (!currentJob || !line || !line.has_source || batchCardOperationToken !== 0) return;
-  const batchIndex = line.batch_index;
+  if (line?.has_source) void loadBatchCard(line.batch_index);
+}
+
+async function loadBatchCard(batchIndex) {
+  if (!currentJob || batchCardOperationToken !== 0) return;
+  const sequence = ++batchCardLoadSequence;
+  batchCardLoadController?.abort();
+  const controller = new AbortController();
+  batchCardLoadController = controller;
+  const retryHadFocus = snapshotBody.contains(document.activeElement);
   openBatchIndex = batchIndex;
   snapshotTitle.textContent = `Batch ${batchIndex} Card`;
-  snapshotBody.innerHTML = `<p class="job-meta">Loading this Batch Card…</p>`;
+  snapshotBody.innerHTML = `<p class="job-meta" role="status" tabindex="-1">Loading this Batch Card…</p>`;
+  snapshotBody.setAttribute("aria-busy", "true");
   saveSnapshotBtn.disabled = true;
   generateSnapshotBtn.disabled = true;
+  discardSnapshotBtn.hidden = true;
   if (!snapshotDialog.open) snapshotDialog.showModal();
+  if (retryHadFocus) snapshotBody.querySelector("[role='status']")?.focus();
   saveReviewUiState();
+  const timeout = window.setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/batch-context/${batchIndex}`);
-    if (!response.ok) throw new Error("Could not load this Batch Card.");
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/batch-context/${batchIndex}`, { signal: controller.signal });
+    if (!response.ok) throw new Error(response.status === 404 ? "This Batch Card is unavailable." : "Could not load this Batch Card.");
     const batch = await response.json();
-    if (openBatchIndex !== batchIndex || !snapshotDialog.open) return;
+    if (sequence !== batchCardLoadSequence || openBatchIndex !== batchIndex || !snapshotDialog.open) return;
+    const restoreFocus = retryHadFocus && snapshotBody.contains(document.activeElement);
     loadedBatchSnapshots.set(Number(batchIndex), batch);
     renderSnapshotDialog(currentJob, batchIndex);
+    if (restoreFocus) (snapshotBody.querySelector("[data-context-editor-tab][aria-selected='true']") || snapshotBody.querySelector("textarea"))?.focus();
   } catch (error) {
-    if (openBatchIndex !== batchIndex || !snapshotDialog.open) return;
-    snapshotBody.innerHTML = `<p class="job-meta">${escapeHtml(error?.message || "Could not load this Batch Card.")} Close this panel and try again.</p>`;
-    showReviewToast(error?.message || "Could not load this Batch Card.", "error");
+    if (sequence !== batchCardLoadSequence || openBatchIndex !== batchIndex || !snapshotDialog.open) return;
+    const message = error?.name === "AbortError" ? "Loading this Batch Card timed out." : error?.message || "Could not load this Batch Card.";
+    const restoreFocus = retryHadFocus && snapshotBody.contains(document.activeElement);
+    snapshotBody.innerHTML = `<div class="review-batch-load-error">
+      <p class="job-meta" role="status">${escapeHtml(message)}</p>
+      <button type="button" class="ghost" data-retry-batch-card>Retry loading</button>
+    </div>`;
+    if (restoreFocus) snapshotBody.querySelector("[data-retry-batch-card]")?.focus();
+  } finally {
+    window.clearTimeout(timeout);
+    if (batchCardLoadController === controller) {
+      snapshotBody.removeAttribute("aria-busy");
+      batchCardLoadController = null;
+    }
   }
 }
 
 async function saveBatchCard() {
-  if (!currentJob || openBatchIndex === null || batchCardOperationToken !== 0) return;
+  if (!currentJob || openBatchIndex === null || saveSnapshotBtn.disabled || batchCardOperationToken !== 0) return;
   const batchIndex = openBatchIndex;
   const operationToken = Date.now() + Math.random();
   batchCardOperationToken = operationToken;
@@ -1871,6 +2541,7 @@ async function saveBatchCard() {
   saveSnapshotBtn.disabled = true;
   generateSnapshotBtn.disabled = true;
   saveSnapshotBtn.setAttribute("aria-busy", "true");
+  window.ContextEditorSections?.setBusy(snapshotBody, true);
   let response;
   try {
     response = await fetch(`/api/jobs/${jobId}/batch-context/${batchIndex}?view=review`, {
@@ -1893,6 +2564,7 @@ async function saveBatchCard() {
     saveSnapshotBtn.disabled = false;
     generateSnapshotBtn.disabled = false;
     saveSnapshotBtn.removeAttribute("aria-busy");
+    window.ContextEditorSections?.setBusy(snapshotBody, false);
     return;
   }
   lastReviewPayload = "";
@@ -1902,11 +2574,12 @@ async function saveBatchCard() {
   renderAll();
   finishReviewMutation();
   saveSnapshotBtn.removeAttribute("aria-busy");
+  window.ContextEditorSections?.setBusy(snapshotBody, false);
   showReviewToast("Batch Card saved.", "success");
 }
 
 async function generateBatchCard() {
-  if (!currentJob || openBatchIndex === null || batchCardOperationToken !== 0) return;
+  if (!currentJob || openBatchIndex === null || generateSnapshotBtn.disabled || batchCardOperationToken !== 0) return;
   const batchIndex = openBatchIndex;
   const operationToken = Date.now() + Math.random();
   batchCardOperationToken = operationToken;
@@ -1915,6 +2588,7 @@ async function generateBatchCard() {
   saveSnapshotBtn.disabled = true;
   generateSnapshotBtn.setAttribute("aria-busy", "true");
   generateSnapshotBtn.textContent = "Generating…";
+  window.ContextEditorSections?.setBusy(snapshotBody, true);
   let response;
   try {
     response = await fetch(`/api/jobs/${jobId}/batch-context/${batchIndex}/generate`, { method: "POST" });
@@ -1929,6 +2603,7 @@ async function generateBatchCard() {
     saveSnapshotBtn.disabled = false;
     generateSnapshotBtn.removeAttribute("aria-busy");
     generateSnapshotBtn.textContent = "Generate Card";
+    window.ContextEditorSections?.setBusy(snapshotBody, false);
     return;
   }
   if (batchCardOperationToken === operationToken) batchCardOperationToken = 0;
@@ -1936,6 +2611,7 @@ async function generateBatchCard() {
   finishReviewMutation();
   generateSnapshotBtn.removeAttribute("aria-busy");
   generateSnapshotBtn.textContent = "Generate Card";
+  window.ContextEditorSections?.setBusy(snapshotBody, false);
   showReviewToast("Generated a new Batch Card draft. Review it, then save when ready.", "success");
 }
 
@@ -1949,18 +2625,10 @@ function flaggedPositions() {
 function jumpFlagged(direction) {
   const positions = flaggedPositions();
   if (!positions.length) return;
-  if (selectedPosition === null) {
-    selectedPosition = positions[0];
-    renderAll();
-    return;
-  }
-  const currentIndex = positions.indexOf(selectedPosition);
-  if (currentIndex === -1) {
-    selectedPosition = positions[0];
-  } else {
-    const nextIndex = (currentIndex + direction + positions.length) % positions.length;
-    selectedPosition = positions[nextIndex];
-  }
+  const ordered = direction > 0 ? positions : [...positions].reverse();
+  selectedPosition = ordered.find(position => selectedPosition === null || direction * (position - selectedPosition) > 0) ?? ordered[0];
+  selectedPositions.clear();
+  selectionAnchorPosition = selectedPosition;
   renderAll();
   const row = tableBody.querySelector(`[data-row-position="${selectedPosition}"]`);
   row?.scrollIntoView({ block: "nearest" });
@@ -1992,6 +2660,7 @@ async function autoRewriteAllFlagged() {
     autoRewriteAbort = true;
     return;
   }
+  if (reviewActionBusy()) return;
   const queue = visibleFlaggedPositions(currentJob);
   if (!queue.length) return;
   const skippedExtras = filteredLines(currentJob).filter(
@@ -2003,7 +2672,7 @@ async function autoRewriteAllFlagged() {
     confirmLabel: "Start Auto Rewrite",
     tone: "warning",
   });
-  if (!confirmed) return;
+  if (!confirmed || reviewActionBusy()) return;
   autoRewritePending = true;
   autoRewriteAbort = false;
   autoRewriteProgress = { current: 0, total: queue.length, succeeded: 0 };
@@ -2045,10 +2714,14 @@ async function autoRewriteAllFlagged() {
 function removeContextRow(scope, button) {
   const row = button.closest("[data-editor-row]");
   if (!row) return;
+  const adjacent = row.nextElementSibling || row.previousElementSibling;
+  const kind = row.dataset.editorRow;
   row.remove();
   rememberBatchContextDraft(scope);
   syncContextPreview(scope, snapshotBody);
   window.ContextEditorSections?.refresh(snapshotBody);
+  const target = adjacent?.querySelector("input") || snapshotBody.querySelector(`[data-context-add="${kind}"]`);
+  target?.focus();
 }
 
 function addContextRow(scope, kind) {
@@ -2071,32 +2744,31 @@ function addContextRow(scope, kind) {
 }
 
 document.addEventListener("click", (event) => {
-  const filterButton = event.target.closest("[data-filter]");
+  const filterButton = event.target.closest("#review-page-filters [data-filter]");
   if (filterButton) {
-    const nextFilter = filterButton.dataset.filter || "all";
-    const previousSelectedPosition = selectedPosition;
-    if (currentFilter === "suspect" && nextFilter !== "suspect") {
-      clearTransientSuspectResolved();
-    }
-    currentFilter = nextFilter;
-    const nextUrl = new URL(window.location.href);
-    if (nextFilter === "all") nextUrl.searchParams.delete("filter");
-    else nextUrl.searchParams.set("filter", nextFilter);
-    window.history.replaceState(null, "", nextUrl);
-    renderAll();
-    if (previousSelectedPosition !== null) {
-      const previousRow = tableBody.querySelector(`[data-row-position="${previousSelectedPosition}"]`);
-      previousRow?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
+    changeReviewFilter(filterButton.dataset.filter);
+    return;
+  }
+  if (event.target.id === "review-clear-filters") {
+    clearReviewSearch();
+    changeReviewFilter("all");
+    searchEl.focus();
     return;
   }
   const row = event.target.closest("[data-row-position]");
   if (row) {
+    if (event.target.closest(".review-selection-cell")) {
+      if (event.target.matches("[data-review-select-row]")) {
+        // Use our range/selection state as the source of truth.
+        applyRowSelection(Number(row.dataset.rowPosition), event, { toggle: true });
+      }
+      return;
+    }
     const selection = window.getSelection();
     if (selection && String(selection.toString() || "").trim() && row.contains(selection.anchorNode) && row.contains(selection.focusNode)) {
       return;
     }
-    applyRowSelection(Number(row.dataset.rowPosition), event);
+    applyRowSelection(Number(row.dataset.rowPosition), event, { toggle: selectionMode && !event.shiftKey });
     return;
   }
   const addButton = event.target.closest("[data-context-add]");
@@ -2113,6 +2785,42 @@ document.addEventListener("click", (event) => {
     const mode = event.target.dataset.mode || "save";
     if (mode === "remove") void confirmRemoveSelectedSubtitle();
     else void saveLine(mode);
+    return;
+  }
+  if (event.target.id === "workspace-edit-line") {
+    setTranslationEditorOpen(event.target.getAttribute("aria-expanded") !== "true");
+    return;
+  }
+  const formatting = event.target.closest("[data-review-format]");
+  if (formatting) {
+    applyReviewFormatting(formatting.dataset.reviewFormat);
+    return;
+  }
+  if (event.target.id === "workspace-format-undo") {
+    undoReviewFormatting();
+    return;
+  }
+  if (event.target.id === "workspace-copy-line-link") {
+    void copyReviewLineLink();
+    return;
+  }
+  if (event.target.id === "workspace-copy-source" || event.target.id === "workspace-copy-translation") {
+    const line = selectedLine(currentJob);
+    if (!line) return;
+    const source = event.target.id === "workspace-copy-source";
+    const label = source ? "Source subtitle" : "Translated subtitle";
+    const value = source ? line.source_text : lineDrafts.get(lineKey(line.position)) ?? line.translated_text;
+    void copyReviewValue(value, `${label} copied.`, label);
+    return;
+  }
+  if (event.target.id === "workspace-discard-draft") {
+    const line = selectedLine(currentJob);
+    const textarea = document.getElementById("workspace-translation");
+    if (!line || !textarea || textarea.readOnly) return;
+    textarea.value = line.translated_text;
+    updateSubtitleDraft(line, textarea.value);
+    textarea.focus();
+    showReviewToast(`Draft discarded for line ${line.position + 1}.`);
     return;
   }
   if (event.target.id === "workspace-remove") {
@@ -2136,14 +2844,15 @@ document.addEventListener("click", (event) => {
     void bulkRetranslateSelected(instruction);
     return;
   }
+  if (event.target.id === "workspace-stop-bulk" && bulkActionProgress) {
+    bulkActionProgress.stopping = true;
+    renderSide(currentJob);
+    document.getElementById("workspace-bulk-progress-title")?.focus();
+    return;
+  }
   if (event.target.id === "workspace-batch-card") {
     void openSelectedBatchCard();
     return;
-  }
-  if (event.target.closest("[data-review-return-list]")) {
-    const row = selectedPosition === null ? null : tableBody.querySelector(`[data-row-position="${selectedPosition}"]`);
-    row?.scrollIntoView({ block: "center", behavior: "smooth" });
-    window.setTimeout(() => row?.focus({ preventScroll: true }), 220);
   }
 });
 
@@ -2159,7 +2868,11 @@ document.addEventListener("change", (event) => {
     }
     column.visible = Boolean(toggle.checked);
     saveReviewColumnState();
+    renderTableStructure();
     if (currentJob) renderTable(currentJob);
+    const updatedToggle = columnControls?.querySelector(`[data-column-visible="${key}"]`);
+    if (updatedToggle?.disabled) columnResetBtn?.focus();
+    else updatedToggle?.focus();
     return;
   }
   const widthInput = event.target.closest("[data-column-width]");
@@ -2167,8 +2880,10 @@ document.addEventListener("change", (event) => {
   const column = reviewColumnState.find(item => item.key === widthInput.dataset.columnWidth);
   if (!column) return;
   column.width = Math.max(48, Math.min(720, Number(widthInput.value) || column.width));
+  column.auto = false;
+  widthInput.value = column.width;
   saveReviewColumnState();
-  if (currentJob) renderTable(currentJob);
+  updateReviewColumnWidths();
 });
 
 document.addEventListener("click", (event) => {
@@ -2180,13 +2895,57 @@ document.addEventListener("click", (event) => {
   if (index < 0 || nextIndex < 0 || nextIndex >= reviewColumnState.length) return;
   [reviewColumnState[index], reviewColumnState[nextIndex]] = [reviewColumnState[nextIndex], reviewColumnState[index]];
   saveReviewColumnState();
+  renderTableStructure();
   if (currentJob) renderTable(currentJob);
+  const controls = columnControls?.querySelectorAll(`[data-column-key="${moveButton.dataset.columnKey}"]:not(:disabled)`);
+  const movedButton = [...(controls || [])].find(button => button.dataset.columnMove === moveButton.dataset.columnMove);
+  (movedButton || controls?.[0])?.focus();
 });
 
+columnOpenBtn?.addEventListener("click", () => columnDialog?.showModal());
+selectionModeButton?.addEventListener("click", () => {
+  if (!reviewActionBusy() && currentJob) setSelectionMode(!selectionMode);
+});
+selectPageButton?.addEventListener("click", selectCurrentReviewPage);
+clearSelectionButton?.addEventListener("click", () => {
+  if (reviewActionBusy()) return;
+  selectedPositions.clear();
+  selectionAnchorPosition = null;
+  syncRenderedSelection();
+});
+openSelectionButton?.addEventListener("click", openReviewSelection);
+narrowTableToggle?.addEventListener("change", () => applyNarrowTablePreference(narrowTableToggle.checked, true));
+fitSubtitleToggle?.addEventListener("change", () => {
+  const column = reviewColumnState.find(item => item.key === "subtitle");
+  if (!column) return;
+  if (!fitSubtitleToggle.checked) column.width = Math.min(720, Math.max(48, reviewColumnResizeStart(column)));
+  column.auto = fitSubtitleToggle.checked;
+  saveReviewColumnState();
+  updateReviewColumnWidths();
+});
+pageSizeSelect?.addEventListener("change", () => {
+  const size = Number(pageSizeSelect.value);
+  if (!REVIEW_PAGE_SIZES.has(size)) return;
+  reviewPageSize = size;
+  if (currentJob) renderTable(currentJob);
+  scheduleReviewUiSave();
+});
+advanceAfterEditToggle?.addEventListener("change", () => {
+  advanceAfterEdit = advanceAfterEditToggle.checked;
+  scheduleReviewUiSave();
+});
+previousPageButton?.addEventListener("click", () => moveReviewPage(-1));
+nextPageButton?.addEventListener("click", () => moveReviewPage(1));
 columnResetBtn?.addEventListener("click", () => {
   reviewColumnState = defaultReviewColumnState();
+  reviewPageSize = DEFAULT_REVIEW_PAGE_SIZE;
+  if (pageSizeSelect) pageSizeSelect.value = String(reviewPageSize);
   saveReviewColumnState();
+  applyNarrowTablePreference(false, true);
+  renderTableStructure();
   if (currentJob) renderTable(currentJob);
+  scheduleReviewUiSave();
+  showReviewToast("Default columns restored.", "success");
 });
 
 document.addEventListener("dragstart", (event) => {
@@ -2218,6 +2977,7 @@ document.addEventListener("drop", (event) => {
   const [column] = reviewColumnState.splice(sourceIndex, 1);
   reviewColumnState.splice(targetIndex, 0, column);
   saveReviewColumnState();
+  renderTableStructure();
   if (currentJob) renderTable(currentJob);
 });
 
@@ -2229,7 +2989,7 @@ document.addEventListener("pointerdown", (event) => {
   const key = handle.dataset.columnResize;
   const column = reviewColumnState.find(item => item.key === key);
   if (!column) return;
-  resizingColumn = { key, startX: event.clientX, startWidth: column.width };
+  resizingColumn = { key, startX: event.clientX, startWidth: reviewColumnResizeStart(column) };
   document.body.classList.add("is-resizing-review-column");
   handle.setPointerCapture?.(event.pointerId);
 });
@@ -2238,8 +2998,9 @@ window.addEventListener("pointermove", (event) => {
   if (!resizingColumn) return;
   const column = reviewColumnState.find(item => item.key === resizingColumn.key);
   if (!column) return;
+  column.auto = false;
   column.width = Math.max(48, Math.min(720, resizingColumn.startWidth + event.clientX - resizingColumn.startX));
-  renderTableStructure();
+  updateReviewColumnWidths();
 });
 
 window.addEventListener("pointerup", () => {
@@ -2266,23 +3027,50 @@ document.addEventListener("keydown", (event) => {
   if (!column) return;
   event.preventDefault();
   const direction = event.key === "ArrowLeft" ? -1 : 1;
-  column.width = Math.max(48, Math.min(720, column.width + direction * (event.shiftKey ? 32 : 8)));
+  column.width = Math.max(48, Math.min(720, reviewColumnResizeStart(column) + direction * (event.shiftKey ? 32 : 8)));
+  column.auto = false;
   saveReviewColumnState();
-  if (currentJob) renderTable(currentJob);
-  requestAnimationFrame(() => tableHeader?.querySelector(`[data-column-resize="${CSS.escape(column.key)}"]`)?.focus());
+  updateReviewColumnWidths();
 });
 
+function updateSubtitleDraft(line, value) {
+  const hasDraft = value !== line.translated_text;
+  const key = lineKey(line.position);
+  if (hasDraft) lineDrafts.set(key, value);
+  else lineDrafts.delete(key);
+  reviewFilterRevision += 1;
+  const action = reviewActionMeta(value, line.translated_text);
+  const saveButton = document.getElementById("workspace-save");
+  if (saveButton) {
+    saveButton.textContent = action.label;
+    saveButton.dataset.mode = action.mode;
+  }
+  const discard = document.getElementById("workspace-discard-draft");
+  if (discard) discard.hidden = !hasDraft;
+  const metrics = document.getElementById("workspace-reading-metrics");
+  if (metrics) {
+    metrics.textContent = subtitleReadingMetrics(value, line.translated_start_time || line.start_time, line.translated_end_time || line.end_time);
+  }
+  const preview = document.getElementById("workspace-translation-preview");
+  if (preview) preview.innerHTML = value ? renderSubtitlePreview(value) : `<p class="job-meta">${hasDraft ? "Empty draft" : emptyTranslationLabel(line.status)}</p>`;
+  const copy = document.getElementById("workspace-copy-translation");
+  if (copy) copy.disabled = !value;
+  if (reviewFormatUndo?.position === line.position && reviewFormatUndo.after !== value) reviewFormatUndo = null;
+  const undoFormatting = document.getElementById("workspace-format-undo");
+  if (undoFormatting) undoFormatting.hidden = reviewFormatUndo?.position !== line.position;
+  const row = tableBody.querySelector(`[data-row-position="${line.position}"]`);
+  if (row) row.innerHTML = renderReviewTableCells(line, visibleReviewColumns(), currentJob.settings || {});
+  scheduleReviewUiSave();
+}
+
 document.addEventListener("input", (event) => {
-  if (event.target.id === "workspace-translation" && selectedPosition !== null) {
-    lineDrafts.set(lineKey(selectedPosition), event.target.value);
-    const action = reviewActionMeta(event.target.value, selectedLine(currentJob)?.translated_text || "");
-    const saveButton = document.getElementById("workspace-save");
-    if (saveButton) {
-      saveButton.textContent = action.label;
-      saveButton.dataset.mode = action.mode;
-    }
-    const preview = document.getElementById("workspace-translation-preview");
-    if (preview) preview.innerHTML = event.target.value ? renderSubtitlePreview(event.target.value) : "";
+  if (event.target.id === "workspace-translation") {
+    const line = selectedLine(currentJob);
+    if (line && !event.target.readOnly) updateSubtitleDraft(line, event.target.value);
+    return;
+  }
+  if (event.target.id === "workspace-bulk-instruction") {
+    bulkInstructionDraft = event.target.value;
     scheduleReviewUiSave();
     return;
   }
@@ -2300,22 +3088,68 @@ document.addEventListener("input", (event) => {
 
 searchEl.addEventListener("input", () => {
   currentSearch = searchEl.value || "";
-  renderAll();
+  syncReviewSearchControl();
+  if (searchUpdateTimer !== null) window.clearTimeout(searchUpdateTimer);
+  searchUpdateTimer = window.setTimeout(renderReviewSearchResults, 100);
   scheduleReviewUiSave();
 });
+searchEl.addEventListener("keydown", event => {
+  if (event.isComposing) return;
+  if (event.key === "Escape" && searchEl.value) {
+    event.preventDefault();
+    clearReviewSearch();
+    renderReviewSearchResults();
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    renderReviewSearchResults();
+    tableBody.querySelector(`[data-row-position="${selectedPosition}"]`)?.focus();
+  }
+});
+searchClearButton?.addEventListener("click", () => {
+  clearReviewSearch();
+  renderReviewSearchResults();
+  searchEl.focus();
+});
+moreFiltersEl?.addEventListener("change", () => changeReviewFilter(moreFiltersEl.value || "all"));
+downloadReviewButton?.addEventListener("click", () => void downloadCurrentReview());
 refreshBtn.addEventListener("click", () => void fetchJob({ force: true }));
 prevFlaggedBtn.addEventListener("click", () => jumpFlagged(-1));
 nextFlaggedBtn.addEventListener("click", () => jumpFlagged(1));
 autoRewriteNextBtn?.addEventListener("click", () => void autoRewriteAllFlagged());
+backToListButton?.addEventListener("click", () => setMobileEditor(false));
+previousLineButton?.addEventListener("click", () => moveToAdjacentCue(-1));
+nextLineButton?.addEventListener("click", () => moveToAdjacentCue(1));
+compactReview.addEventListener("change", () => {
+  if (!compactReview.matches) document.body.removeAttribute("data-review-mobile-editor");
+});
+compactReviewFilters.addEventListener("change", () => {
+  if (currentJob) renderFilters(currentJob);
+});
 saveSnapshotBtn.addEventListener("click", () => void saveBatchCard());
 generateSnapshotBtn.addEventListener("click", () => void generateBatchCard());
+discardSnapshotBtn.addEventListener("click", () => {
+  if (!currentJob || openBatchIndex === null || batchCardOperationToken !== 0) return;
+  contextDrafts.delete(snapshotDraftKey(openBatchIndex));
+  renderSnapshotDialog(currentJob, openBatchIndex);
+  saveReviewUiState();
+  (snapshotBody.querySelector("[data-context-editor-tab][aria-selected='true']") || snapshotBody.querySelector("textarea"))?.focus();
+});
 snapshotDialog.addEventListener("close", () => {
+  batchCardLoadSequence += 1;
+  batchCardLoadController?.abort();
+  batchCardLoadController = null;
+  snapshotBody.removeAttribute("aria-busy");
   const preservedDraft = openBatchIndex !== null && contextDrafts.has(snapshotDraftKey(openBatchIndex));
   openBatchIndex = null;
   saveReviewUiState();
   if (preservedDraft) showReviewToast("Unsaved Batch Card draft preserved. Reopen the card to continue editing.");
 });
 snapshotDialog.addEventListener("click", (event) => {
+  if (event.target.closest("[data-retry-batch-card]") && openBatchIndex !== null) {
+    void loadBatchCard(openBatchIndex);
+    return;
+  }
   if (event.target === snapshotDialog && snapshotDialog.open) {
     snapshotDialog.close();
   }
@@ -2328,16 +3162,6 @@ reviewScrollContainer()?.addEventListener("scroll", scheduleReviewScrollSave, { 
 sideBody?.addEventListener("scroll", scheduleReviewScrollSave, { passive: true });
 document.addEventListener("change", scheduleReviewUiSave, true);
 
-document.addEventListener("toggle", (event) => {
-  const rawEditor = event.target.closest?.("[data-raw-editor-position]");
-  if (!rawEditor) return;
-  const position = Number(rawEditor.dataset.rawEditorPosition);
-  if (!Number.isFinite(position)) return;
-  if (rawEditor.open) rawEditorOpenPositions.add(position);
-  else rawEditorOpenPositions.delete(position);
-  scheduleReviewUiSave();
-}, true);
-
 for (const button of densityButtons) {
   button.addEventListener("click", () => {
     reviewDensity = button.dataset.reviewDensity === "compact" ? "compact" : "comfortable";
@@ -2346,19 +3170,38 @@ for (const button of densityButtons) {
   });
 }
 
-jumpLineEl?.addEventListener("keydown", (event) => {
-  if (event.key !== "Enter") return;
+jumpForm?.addEventListener("submit", (event) => {
   event.preventDefault();
   jumpToLine(jumpLineEl.value);
 });
+jumpLineEl?.addEventListener("input", () => setJumpFeedback());
 
 document.addEventListener("keydown", (event) => {
   const target = event.target;
-  const isTyping = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
-  if (reviewConfirmDialog?.open) return;
-  if (event.key === "/" && !isTyping && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  const isTyping = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable;
+  if (event.defaultPrevented || event.isComposing) return;
+  if (reviewConfirmDialog?.open || columnDialog?.open) return;
+  if (target.id === "workspace-translation" && (event.ctrlKey || event.metaKey) && !event.shiftKey
+      && event.key.toLowerCase() === "z" && undoReviewFormatting()) {
     event.preventDefault();
+    return;
+  }
+  const mobileEditorOpen = document.body.hasAttribute("data-review-mobile-editor");
+  if (event.key === "Escape" && (!isTyping || target.id === "workspace-translation") && !snapshotDialog.open && mobileEditorOpen) {
+    event.preventDefault();
+    setMobileEditor(false);
+    return;
+  }
+  if (event.key === "/" && !isTyping && !snapshotDialog.open && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    if (mobileEditorOpen) setMobileEditor(false);
     searchEl.focus();
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !snapshotDialog.open && (event.key === "ArrowUp" || event.key === "ArrowDown")
+      && (sideBody.contains(target) || target.closest?.(".review-mobile-navigation")) && !(target instanceof HTMLSelectElement)) {
+    event.preventDefault();
+    moveToAdjacentCue(event.key === "ArrowUp" ? -1 : 1, { keyboard: true });
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && snapshotDialog.open) {
@@ -2366,9 +3209,13 @@ document.addEventListener("keydown", (event) => {
     saveSnapshotBtn?.click();
     return;
   }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && document.getElementById("workspace-save")) {
-    event.preventDefault();
-    document.getElementById("workspace-save")?.click();
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    const saveButton = document.getElementById("workspace-save");
+    if (saveButton && (!compactReview.matches || mobileEditorOpen)
+        && (!isTyping || sideBody.contains(target))) {
+      event.preventDefault();
+      saveButton.click();
+    }
     return;
   }
   const row = target instanceof Element ? target.closest("[data-row-position]") : null;
@@ -2377,14 +3224,20 @@ document.addEventListener("keydown", (event) => {
   const positions = filteredLines(currentJob).map(line => line.position);
   const current = Number(row.dataset.rowPosition);
   if (event.key === "Enter" || event.key === " ") {
-    applyRowSelection(current, event);
+    if (selectionMode && event.key === "Enter") openReviewSelection();
+    else applyRowSelection(current, event, { toggle: selectionMode && !event.shiftKey });
     return;
   }
   const currentIndex = positions.indexOf(current);
   const nextIndex = Math.max(0, Math.min(positions.length - 1, currentIndex + (event.key === "ArrowDown" ? 1 : -1)));
   const next = positions[nextIndex];
   if (Number.isFinite(next)) {
-    applyRowSelection(next, event);
+    if (selectionMode && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+      selectedPosition = next;
+      syncRenderedSelection(next);
+    } else {
+      applyRowSelection(next, event);
+    }
     requestAnimationFrame(() => tableBody.querySelector(`[data-row-position="${next}"]`)?.scrollIntoView({ block: "nearest" }));
   }
 });
@@ -2443,6 +3296,12 @@ document.addEventListener("focusout", () => {
 });
 
 applyReviewDensity();
+renderTableStructure();
+try {
+  applyNarrowTablePreference(localStorage.getItem(REVIEW_NARROW_TABLE_KEY) === "table");
+} catch (_) {
+  applyNarrowTablePreference(false);
+}
 if (embeddedWorkspaceVisible) void fetchJob();
 setInterval(() => {
   if (!document.hidden && embeddedWorkspaceVisible) void fetchJob();

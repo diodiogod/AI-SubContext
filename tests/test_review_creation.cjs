@@ -12,7 +12,7 @@ function setup() {
   let resolve, reject;
   const button = { textContent: 'Review Existing Translation', disabled: false, setAttribute() {}, removeAttribute() {} };
   const sandbox = {
-    createJobInFlight: false, reviewExistingBtn: button,
+    createJobInFlight: false, setupEditRevision: 0, reviewExistingBtn: button,
     fileInput: { files: [{}] }, translatedFileInput: { files: [{}] },
     FormData: class { append() {} }, saveSettings() {}, collectReferenceTracks: () => [],
     collectSettingsPayload: () => ({ target_language_tips: '' }),

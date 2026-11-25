@@ -4,6 +4,8 @@ const MODEL_CALL_STATS_KEY = "ai-subcontext-model-call-stats";
 const LANGUAGE_TIPS_HISTORY_KEY = "ai-subcontext-language-tips-history";
 const CONSOLE_SCROLL_STATE_KEY = "ai-subcontext-console-scroll-state";
 const CONSOLE_UI_STATE_KEY = "ai-subcontext-console-ui-state";
+const PINNED_JOBS_KEY = "ai-subcontext-pinned-jobs";
+const transientLocalValues = new Map();
 const MAX_MODEL_HISTORY = 10;
 const MAX_LANGUAGE_TIPS_HISTORY = 20;
 const LANGUAGE_TIPS_TARGET_SETUP = "setup";
@@ -13,6 +15,8 @@ const jobsEl = document.getElementById("jobs");
 const refreshBtn = document.getElementById("refresh-btn");
 const clearFinishedBtn = document.getElementById("clear-finished-btn");
 const jobsSearchEl = document.getElementById("jobs-search");
+const jobsSearchClearBtn = document.getElementById("jobs-search-clear");
+const mobileJobsLayout = window.matchMedia("(max-width: 700px)");
 const jobsFilterButtons = [...document.querySelectorAll("[data-jobs-filter]")];
 const jobsResultSummaryEl = document.getElementById("jobs-result-summary");
 const jobsSyncStatusEl = document.getElementById("jobs-sync-status");
@@ -34,6 +38,7 @@ const detailDialogBody = document.getElementById("detail-dialog-body");
 const visionEvidenceDialog = document.getElementById("vision-evidence-dialog");
 const visionEvidenceDialogTitle = document.getElementById("vision-evidence-dialog-title");
 const visionEvidenceDialogBody = document.getElementById("vision-evidence-dialog-body");
+const visionEvidencePosition = document.getElementById("vision-evidence-position");
 const visionEvidencePrev = document.getElementById("vision-evidence-prev");
 const visionEvidenceNext = document.getElementById("vision-evidence-next");
 const logDialog = document.getElementById("log-dialog");
@@ -60,17 +65,21 @@ const dropZone = document.getElementById("drop-zone");
 const translatedDropZone = document.getElementById("translated-drop-zone");
 const videoDropZone = document.getElementById("video-file-picker");
 const selectedFile = document.getElementById("selected-file");
+const sourceSubtitleInfo = document.getElementById("source-subtitle-info");
 const selectedTranslatedFile = document.getElementById("selected-translated-file");
 const selectedVideoFile = document.getElementById("selected-video-file");
 const selectedLocalVideo = document.getElementById("selected-local-video");
+const videoFileFeedback = document.getElementById("video-file-feedback");
 const reuseVisualContextOption = document.getElementById("reuse-visual-context-option");
 const reuseVisualContextInput = document.getElementById("reuse_visual_context");
 const reuseVisualContextTitle = document.getElementById("reuse-visual-context-title");
 const reuseVisualContextNote = document.getElementById("reuse-visual-context-note");
 const referenceTracksCard = document.querySelector(".reference-tracks-card");
 const referenceTracksEl = document.getElementById("reference-tracks");
+const referenceFileFeedback = document.getElementById("reference-file-feedback");
 const addReferenceTrackBtn = document.getElementById("add-reference-track-btn");
 const apiKeyInput = document.getElementById("api_key");
+const baseUrlInput = document.getElementById("base_url");
 const apiKeyVisibilityBtn = document.getElementById("api-key-visibility");
 const modelInput = document.getElementById("model");
 const modelHistory = document.getElementById("model-history");
@@ -94,19 +103,15 @@ const formReloadStatus = document.getElementById("form-reload-status");
 const consoleTabButtons = [...document.querySelectorAll("[data-console-tab]")];
 const consoleTabPanels = [...document.querySelectorAll("[data-console-panel]")];
 
-for (const helpDot of document.querySelectorAll(".info-dot[title]")) {
-  helpDot.tabIndex = 0;
-  helpDot.setAttribute("role", "note");
-  helpDot.setAttribute("aria-label", `Help: ${helpDot.title}`);
-}
-
 let editingJobId = null;
 let openLogJobId = null;
 let openReviewJobId = null;
 let openReviewFilter = "all";
 let openSnapshotJobId = null;
+let consoleBatchCardController = null;
 let openSnapshotBatchIndex = null;
 let remoteModelOptions = [];
+let loadedModelsConnection = null;
 const reviewDrafts = new Map();
 const reviewInstructionDrafts = new Map();
 const contextEditorDrafts = new Map();
@@ -116,6 +121,7 @@ let referenceTrackCounter = 0;
 let initialCardEstimateToken = 0;
 let sourceSubtitleTextStats = null;
 let runtimeDefaults = {};
+let runtimeDefaultsReady = null;
 let createJobInFlight = false;
 let reusableVideoSource = null;
 let reusableVisualContextSource = null;
@@ -131,6 +137,8 @@ const modelCallRenderedState = new Map();
 const modelCallAnimation = { jobId: null, rafId: null };
 const logDialogTabs = new Map();
 const logDialogReadingState = new Map();
+const logEventFilters = new Map();
+let displayedLogJob = null;
 const visionRailScrollState = new Map();
 const visionRailNavigationState = new WeakMap();
 const visionRailWheelState = new WeakMap();
@@ -142,6 +150,7 @@ const fullJobsById = new Map();
 const reviewJobsById = new Map();
 let openVisionEvidenceJobId = null;
 let openVisionEvidenceFrameId = null;
+let visionEvidenceRequest = 0;
 let consoleScrollRestorePending = true;
 let consoleScrollSaveFrame = null;
 let consoleUiRestorePending = true;
@@ -151,7 +160,15 @@ let currentJobs = [];
 let currentJobsFilter = "all";
 let currentJobsSearch = "";
 let currentJobsSort = "recent";
+const DEFAULT_JOBS_PAGE_SIZE = 50;
+const JOBS_PAGE_SIZES = [DEFAULT_JOBS_PAGE_SIZE, 100, 0];
+const JOB_TITLE_ORDER = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+let jobsPageSize = DEFAULT_JOBS_PAGE_SIZE;
+let libraryJobsInOrder = [];
+let pinnedJobIds = readPinnedJobs();
 let selectedJobsLibraryId = "";
+let mobileJobsDetailId = "";
+let mobileJobsListScrollTop = 0;
 let openModernJobMenuId = "";
 let openModernInspectorMenu = "";
 let lastJobsPayload = "";
@@ -159,6 +176,11 @@ let jobsFetchSequence = 0;
 let jobsFetchController = null;
 let jobsFetchInFlight = false;
 let jobsConnectionFailed = false;
+let jobSetupReloadController = null;
+let setupEditRevision = 0;
+let videoSelectionRevision = 0;
+let localVideoSelectionBusy = false;
+const reducedMotionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
 let consoleToastTimer = null;
 let pendingConfirmationResolve = null;
 const pendingJobActions = new Set();
@@ -209,18 +231,29 @@ function settleConfirmation(confirmed) {
   resolve?.(confirmed);
 }
 
-function readModelCallStats() {
-  const raw = localStorage.getItem(MODEL_CALL_STATS_KEY);
-  if (!raw) return {};
+function readLocalJson(key, fallback) {
+  if (transientLocalValues.has(key)) return transientLocalValues.get(key);
   try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : JSON.parse(raw);
   } catch (_) {
-    return {};
+    return fallback;
   }
 }
 
-let modelCallStats = readModelCallStats();
+function writeLocalJson(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    transientLocalValues.delete(key);
+    return true;
+  } catch (_) {
+    transientLocalValues.set(key, value);
+    return false;
+  }
+}
+
+const savedModelCallStats = readLocalJson(MODEL_CALL_STATS_KEY, {});
+let modelCallStats = savedModelCallStats && typeof savedModelCallStats === "object" ? savedModelCallStats : {};
 
 function organizeConsoleWorkflowLayout() {
   if (!form || form.classList.contains("workflow-columns-ready")) return;
@@ -230,13 +263,13 @@ function organizeConsoleWorkflowLayout() {
 }
 
 function writeModelCallStats() {
-  localStorage.setItem(MODEL_CALL_STATS_KEY, JSON.stringify(modelCallStats));
+  writeLocalJson(MODEL_CALL_STATS_KEY, modelCallStats);
 }
 
 function readScrollState(storageKey) {
-  const raw = sessionStorage.getItem(storageKey);
-  if (!raw) return null;
   try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch (_) {
@@ -253,9 +286,9 @@ function writeScrollState(storageKey, state) {
 }
 
 function readSessionState(storageKey) {
-  const raw = sessionStorage.getItem(storageKey);
-  if (!raw) return null;
   try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : null;
   } catch (_) {
@@ -283,6 +316,7 @@ function parseStoredPositiveNumber(value) {
 }
 
 function saveConsoleScrollState() {
+  if (consoleScrollRestorePending) return;
   writeScrollState(CONSOLE_SCROLL_STATE_KEY, {
     scrollTop: window.scrollY || 0,
   });
@@ -298,7 +332,10 @@ function scheduleConsoleScrollSave() {
 
 function restoreConsoleScrollState() {
   const state = readScrollState(CONSOLE_SCROLL_STATE_KEY);
-  if (!state) return;
+  if (!state) {
+    consoleScrollRestorePending = false;
+    return;
+  }
   const targetTop = Math.max(0, Number(state.scrollTop || 0));
   const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
   const appliedTop = Math.min(targetTop, maxScroll);
@@ -353,6 +390,9 @@ function captureConsoleUiState() {
     openSnapshotBatchIndex,
     currentJobsFilter,
     currentJobsSearch,
+    currentJobsSort,
+    jobsPageSize,
+    selectedJobsLibraryId,
     collapsedJobAuxiliary: [...collapsedJobAuxiliary],
     expandedActiveContext: [...expandedActiveContext],
     expandedJobMoreActions: [...expandedJobMoreActions],
@@ -360,6 +400,7 @@ function captureConsoleUiState() {
 }
 
 function saveConsoleUiState() {
+  if (consoleUiRestorePending) return;
   writeSessionState(CONSOLE_UI_STATE_KEY, captureConsoleUiState());
 }
 
@@ -414,6 +455,10 @@ function restoreConsoleUiState() {
     : "all";
   currentJobsSearch = String(state.currentJobsSearch || "");
   if (jobsSearchEl) jobsSearchEl.value = currentJobsSearch;
+  currentJobsSort = ["recent", "title", "status", "pinned"].includes(state.currentJobsSort) ? state.currentJobsSort : "recent";
+  if (jobsSortEl) jobsSortEl.value = currentJobsSort;
+  if (JOBS_PAGE_SIZES.includes(Number(state.jobsPageSize))) jobsPageSize = Number(state.jobsPageSize);
+  if (typeof state.selectedJobsLibraryId === "string") selectedJobsLibraryId = state.selectedJobsLibraryId;
   collapsedJobAuxiliary.clear();
   for (const id of Array.isArray(state.collapsedJobAuxiliary) ? state.collapsedJobAuxiliary : []) collapsedJobAuxiliary.add(String(id));
   expandedActiveContext.clear();
@@ -478,7 +523,7 @@ function scrollVisionRail(rail, direction) {
   const baseDistance = Math.max(280, rail.clientWidth * 0.52);
   const acceleration = 1 + (Math.log2(streak + 1) * 0.9);
   const target = Math.max(0, Math.min(maxScroll, rail.scrollLeft + (direction * baseDistance * acceleration)));
-  rail.scrollTo({ left: target, behavior: "smooth" });
+  rail.scrollTo({ left: target, behavior: reducedMotionPreference.matches ? "instant" : "smooth" });
   window.setTimeout(() => {
     rememberVisionRailScroll(rail);
     scheduleVisionRailFocus(rail);
@@ -613,12 +658,13 @@ function renderVisionTimeline(job, compact = false, location = "timeline") {
 }
 
 async function openVisionEvidence(jobId, frameId) {
+  const request = ++visionEvidenceRequest;
   let job = fullJobsById.get(jobId);
   if (!job) {
     try {
       job = await fetchFullJob(jobId);
     } catch (_) {
-      setFormReloadStatus("Could not open visual evidence", "The full job record could not be loaded. Try Refresh and open the frame again.", "warn");
+      if (request === visionEvidenceRequest) showConsoleToast("Could not load the job’s visual evidence.", "error");
       return;
     }
   }
@@ -628,10 +674,11 @@ async function openVisionEvidence(jobId, frameId) {
       job = await fetchFullJob(jobId);
       frame = (job?.visual_frames || []).find(item => String(item.id) === String(frameId));
     } catch (_) {
-      setFormReloadStatus("Could not refresh visual evidence", "The frame list changed while the job was running. Try opening it again after the next refresh.", "warn");
+      if (request === visionEvidenceRequest) showConsoleToast("Could not refresh visual evidence. Try opening the frame again.", "error");
       return;
     }
   }
+  if (request !== visionEvidenceRequest) return;
   if (!job || !frame || !visionEvidenceDialog || !visionEvidenceDialogBody) {
     showConsoleToast("That visual frame is no longer available.", "warning");
     return;
@@ -662,10 +709,17 @@ async function openVisionEvidence(jobId, frameId) {
       : "Open the next visual frame.";
   }
   visionEvidenceDialogTitle.textContent = `${sceneGuide ? `Scene ${sceneGuide.scene_index || "?"}` : `Batch ${frame.batch_index || "?"}`} · ${formatMediaTime(frame.timestamp_ms)}`;
+  if (visionEvidencePosition) visionEvidencePosition.textContent = `Frame ${frameIndex + 1} of ${orderedFrames.length}`;
   visionEvidenceDialogBody.innerHTML = `
     <div class="vision-evidence-layout">
       <figure class="vision-evidence-image">
-        <img src="${imageUrl}" alt="Visual evidence at ${escapeHtml(formatMediaTime(frame.timestamp_ms))}" />
+        <img alt="Visual evidence at ${escapeHtml(formatMediaTime(frame.timestamp_ms))}" hidden />
+        <p class="vision-image-status job-meta" role="status" tabindex="-1">Loading frame…</p>
+        <div class="vision-image-actions">
+          <button type="button" class="small ghost" data-vision-image-retry hidden>Retry image</button>
+          <a class="small ghost link-button" data-vision-image-open href="${imageUrl}" target="_blank" rel="noopener"
+            aria-label="Open frame image in a new tab" hidden>Open image</a>
+        </div>
         <figcaption>
           <span>${escapeHtml(job.video_filename || "Source video")}</span>
           <span>${escapeHtml(frame.status || "used")}</span>
@@ -676,7 +730,7 @@ async function openVisionEvidence(jobId, frameId) {
           <span class="job-fact">Batch ${escapeHtml(String(frame.batch_index || "?"))}</span>
           <span class="job-fact">Time ${escapeHtml(formatMediaTime(frame.timestamp_ms))}</span>
           ${sceneGuide
-            ? `<span class="job-fact">Lines ${escapeHtml(String(Number(sceneGuide.start_position || 0) + 1))}-${escapeHtml(String(Number(sceneGuide.end_position || 0) + 1))}</span>`
+            ? `<a class="job-fact log-cue-link" href="${escapeHtml(reviewWorkspaceUrl(jobId, null, Number(sceneGuide.start_position || 0) + 1))}">Lines ${escapeHtml(String(Number(sceneGuide.start_position || 0) + 1))}–${escapeHtml(String(Number(sceneGuide.end_position || 0) + 1))}</a>`
             : `<span class="job-fact">${escapeHtml(String(details.length))} doubt${details.length === 1 ? "" : "s"}</span>
                <span class="job-fact">${escapeHtml(String((frame.revised_positions || []).length))} revised</span>`}
         </div>
@@ -699,7 +753,7 @@ async function openVisionEvidence(jobId, frameId) {
           <article class="vision-evidence-detail ${detail.revised ? "revised" : ""}">
             <div class="vision-evidence-detail-head">
               <span class="log-badge info">${escapeHtml(detail.category || "visual")}</span>
-              <span class="log-batch">Line ${escapeHtml(String(Number(detail.position || 0) + 1))}</span>
+              <a class="log-batch log-cue-link" href="${escapeHtml(reviewWorkspaceUrl(jobId, null, Number(detail.position || 0) + 1))}">Line ${escapeHtml(String(Number(detail.position || 0) + 1))}</a>
               <span class="log-time">${escapeHtml(detail.confidence || "unknown")} confidence</span>
             </div>
             <div class="vision-evidence-field">
@@ -749,6 +803,45 @@ async function openVisionEvidence(jobId, frameId) {
       </section>
     </div>
   `;
+  const figure = visionEvidenceDialogBody.querySelector(".vision-evidence-image");
+  const image = figure.querySelector("img");
+  const imageStatus = figure.querySelector(".vision-image-status");
+  const retryButton = figure.querySelector("[data-vision-image-retry]");
+  const openImageLink = figure.querySelector("[data-vision-image-open]");
+  let loadTimeout = null;
+  const setImageState = state => {
+    window.clearTimeout(loadTimeout);
+    if (!figure.isConnected) return;
+    const statusHadFocus = imageStatus === document.activeElement;
+    image.hidden = state !== "ready";
+    imageStatus.hidden = state === "ready";
+    if (state !== "ready") imageStatus.textContent = state === "loading" ? "Loading frame…" : "Frame image unavailable.";
+    retryButton.hidden = state !== "failed";
+    openImageLink.hidden = state !== "ready";
+    if (statusHadFocus && state !== "loading") {
+      (state === "ready" ? openImageLink : retryButton).focus({ preventScroll: true });
+    }
+  };
+  const loadImage = retry => {
+    setImageState("loading");
+    const url = new URL(imageUrl, window.location.origin);
+    if (retry) url.searchParams.set("retry", Date.now());
+    openImageLink.href = url.href;
+    image.src = url.href;
+    loadTimeout = window.setTimeout(() => {
+      if (!figure.isConnected) return;
+      image.removeAttribute("src");
+      setImageState("failed");
+    }, 12000);
+  };
+  image.addEventListener("load", () => setImageState("ready"));
+  image.addEventListener("error", () => setImageState("failed"));
+  retryButton.addEventListener("click", () => {
+    const shouldFocusStatus = document.activeElement === retryButton;
+    loadImage(true);
+    if (shouldFocusStatus) imageStatus.focus({ preventScroll: true });
+  });
+  loadImage(false);
   if (!visionEvidenceDialog.open) visionEvidenceDialog.showModal();
   visionEvidenceDialogBody.scrollTop = 0;
 }
@@ -885,14 +978,42 @@ function splitListText(value) {
     .filter(Boolean);
 }
 
-function extractSubtitleTextFromSrt(content) {
-  return String(content || "")
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map(line => line.trim())
-    .filter(line => line && !/^\d+$/.test(line) && !/^\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}$/.test(line))
-    .join("\n")
-    .trim();
+function inspectSubtitleText(content) {
+  const lines = String(content || "").split(/\r\n?|\n/).map(line => line.trim());
+  const timing = /^\d+:\d{2}:\d{2}[,.]\d{3}\s+-->\s+(\d+):(\d{2}):(\d{2})[,.](\d{3})\b/;
+  let cueCount = 0;
+  let lastEnd = null;
+  let cleanedChars = 0;
+  for (const [index, line] of lines.entries()) {
+    const match = timing.exec(line);
+    if (match) {
+      cueCount += 1;
+      const [, hours, minutes, seconds, millis] = match.map(Number);
+      const end = ((hours * 60 + minutes) * 60 + seconds) * 1000 + millis;
+      if (Number.isSafeInteger(end)) lastEnd = Math.max(lastEnd ?? 0, end);
+    } else if (line && !(/^\d+$/.test(line) && timing.test(lines[index + 1] || ""))) {
+      cleanedChars += line.length + Number(cleanedChars > 0);
+    }
+  }
+  return { cueCount, lastEnd, cleanedChars };
+}
+
+function decodeSubtitleForEstimate(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const hasPrefix = (...prefix) => prefix.every((value, index) => bytes[index] === value);
+  if (hasPrefix(0xff, 0xfe, 0, 0) || hasPrefix(0, 0, 0xfe, 0xff)) {
+    const littleEndian = bytes[0] === 0xff;
+    const words = new DataView(buffer);
+    let content = "";
+    for (let offset = 4; offset <= bytes.length - 4; offset += 4) {
+      const codePoint = words.getUint32(offset, littleEndian);
+      content += String.fromCodePoint(codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff) ? codePoint : 0xfffd);
+    }
+    return content;
+  }
+  if (hasPrefix(0xff, 0xfe)) return new TextDecoder("utf-16le").decode(bytes);
+  if (hasPrefix(0xfe, 0xff)) return new TextDecoder("utf-16be").decode(bytes);
+  return new TextDecoder().decode(bytes);
 }
 
 function estimateTokensFromChars(charCount) {
@@ -911,17 +1032,23 @@ async function refreshInitialCardEstimate() {
     return;
   }
 
-  if (!sourceSubtitleTextStats || sourceSubtitleTextStats.name !== file.name || sourceSubtitleTextStats.size !== file.size || sourceSubtitleTextStats.lastModified !== file.lastModified) {
-    const content = await file.text();
-    if (currentToken !== initialCardEstimateToken) return;
-    const cleaned = extractSubtitleTextFromSrt(content);
-    sourceSubtitleTextStats = {
-      name: file.name,
-      size: file.size,
-      lastModified: file.lastModified,
-      cleanedChars: cleaned.length,
-      estimatedTokens: estimateTokensFromChars(cleaned.length),
-    };
+  if (sourceSubtitleTextStats?.file !== file) {
+    try {
+      const content = decodeSubtitleForEstimate(await file.arrayBuffer());
+      if (currentToken !== initialCardEstimateToken) return;
+      const stats = inspectSubtitleText(content);
+      sourceSubtitleTextStats = {
+        file,
+        ...stats,
+        estimatedTokens: estimateTokensFromChars(stats.cleanedChars),
+      };
+      renderSourceSubtitleInfo(file, sourceSubtitleTextStats);
+    } catch (_) {
+      if (currentToken !== initialCardEstimateToken) return;
+      initialCardEstimate.textContent = "Could not estimate this file. If it was moved or replaced, choose it again.";
+      initialCardEstimate.style.color = "var(--muted)";
+      return;
+    }
   }
 
   const stats = sourceSubtitleTextStats;
@@ -963,14 +1090,8 @@ function normalizeLanguageTip(value) {
 }
 
 function readLanguageTipsHistory() {
-  const raw = localStorage.getItem(LANGUAGE_TIPS_HISTORY_KEY);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeLanguageTip).filter(Boolean) : [];
-  } catch (_) {
-    return [];
-  }
+  const entries = readLocalJson(LANGUAGE_TIPS_HISTORY_KEY, []);
+  return Array.isArray(entries) ? entries.map(normalizeLanguageTip).filter(Boolean) : [];
 }
 
 function writeLanguageTipsHistory(entries) {
@@ -983,7 +1104,7 @@ function writeLanguageTipsHistory(entries) {
     unique.push(tip);
     if (unique.length >= MAX_LANGUAGE_TIPS_HISTORY) break;
   }
-  localStorage.setItem(LANGUAGE_TIPS_HISTORY_KEY, JSON.stringify(unique));
+  writeLocalJson(LANGUAGE_TIPS_HISTORY_KEY, unique);
   renderLanguageTipsHistoryMenu(LANGUAGE_TIPS_TARGET_SETUP, document);
   renderLanguageTipsHistoryMenu(LANGUAGE_TIPS_TARGET_MAIN, contextDialogBody || document);
   return unique;
@@ -1068,14 +1189,8 @@ function toggleLanguageTipsMenu(target) {
 }
 
 function readModelHistory() {
-  const raw = localStorage.getItem(MODEL_HISTORY_KEY);
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.map(normalizeModelName).filter(Boolean) : [];
-  } catch (_) {
-    return [];
-  }
+  const entries = readLocalJson(MODEL_HISTORY_KEY, []);
+  return Array.isArray(entries) ? entries.map(normalizeModelName).filter(Boolean) : [];
 }
 
 function writeModelHistory(models) {
@@ -1088,7 +1203,7 @@ function writeModelHistory(models) {
     unique.push(name);
     if (unique.length >= MAX_MODEL_HISTORY) break;
   }
-  localStorage.setItem(MODEL_HISTORY_KEY, JSON.stringify(unique));
+  writeLocalJson(MODEL_HISTORY_KEY, unique);
   renderModelHistory(unique);
   return unique;
 }
@@ -1098,7 +1213,7 @@ function renderModelHistory(models = readModelHistory()) {
   const current = normalizeModelName(modelInput?.value);
   const combined = [];
   const seen = new Set();
-  for (const model of [current, ...remoteModelOptions, ...models]) {
+  for (const model of [current, ...availableRemoteModels(), ...models]) {
     const name = normalizeModelName(model);
     if (!name || seen.has(name)) continue;
     seen.add(name);
@@ -1108,7 +1223,13 @@ function renderModelHistory(models = readModelHistory()) {
   modelHistory.innerHTML = combined.map(model => `<option value="${escapeHtml(model)}"></option>`).join("");
 }
 
-function renderModelSelect(models = remoteModelOptions) {
+function availableRemoteModels() {
+  return loadedModelsConnection
+    && loadedModelsConnection.baseUrl === baseUrlInput?.value
+    && loadedModelsConnection.apiKey === apiKeyInput?.value ? remoteModelOptions : [];
+}
+
+function renderModelSelect(models = availableRemoteModels()) {
   if (!modelSelect) return;
   const current = normalizeModelName(modelInput?.value);
   if (!models.length) {
@@ -1135,11 +1256,12 @@ function rememberModel(model) {
   writeModelHistory(history);
 }
 
-function setModelListStatus(message, ok = true) {
+function setModelListStatus(message, ok = true, tone = "") {
   if (!modelListStatus) return;
   modelListStatus.textContent = message || "";
-  modelListStatus.dataset.tone = /loading/i.test(message || "") ? "pending" : ok ? "success" : "error";
-  modelListStatus.style.color = ok ? "var(--ok)" : "var(--danger)";
+  const currentTone = tone || (/loading/i.test(message || "") ? "pending" : ok ? "success" : "error");
+  modelListStatus.dataset.tone = currentTone;
+  modelListStatus.style.color = currentTone === "pending" ? "var(--muted)" : currentTone === "success" ? "var(--ok)" : "var(--danger)";
 }
 
 function clearFormReloadStatus() {
@@ -1160,24 +1282,22 @@ function setFormReloadStatus(title, detail = "", tone = "info") {
 }
 
 function readStoredSettings() {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch (_) {
-    return {};
-  }
+  const stored = readLocalJson(STORAGE_KEY, {});
+  return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
 }
 
 async function fetchRuntimeDefaults() {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch("/api/runtime/defaults");
+    const response = await fetch("/api/runtime/defaults", { signal: controller.signal });
     if (!response.ok) return;
     runtimeDefaults = await response.json();
     delete runtimeDefaults.legacy_prompt_fingerprints;
   } catch (_) {
     runtimeDefaults = {};
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
@@ -1247,7 +1367,7 @@ function saveSettings() {
     if (!element.id || element.type === "file" || element.tagName === "BUTTON" || element.dataset.transient === "true") continue;
     payload[element.id] = element.type === "checkbox" ? element.checked : element.value;
   }
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  writeLocalJson(STORAGE_KEY, payload);
   if (payload.model) {
     rememberModel(payload.model);
   }
@@ -1330,11 +1450,27 @@ function collectRuntimeOverridePayload() {
 function updateSelectedFileLabel() {
   const file = fileInput.files && fileInput.files[0];
   selectedFile.textContent = file ? file.name : "No file selected";
+  document.getElementById("clear-source-subtitle")?.toggleAttribute("hidden", !file);
+  selectedFile.title = file?.name || "";
+  renderSourceSubtitleInfo(file, sourceSubtitleTextStats?.file === file ? sourceSubtitleTextStats : null);
   if (file) delete selectedFile.dataset.tone;
   if (!file) {
     sourceSubtitleTextStats = null;
   }
   void refreshInitialCardEstimate();
+}
+
+function renderSourceSubtitleInfo(file, stats) {
+  if (!sourceSubtitleInfo) return;
+  sourceSubtitleInfo.hidden = !file;
+  const details = [];
+  if (stats?.cueCount) details.push(`${stats.cueCount.toLocaleString()} ${stats.cueCount === 1 ? "cue" : "cues"}`);
+  else if (stats) details.push("No cue timings detected");
+  else if (stats) details.push("No cue timings detected");
+  if (stats?.lastEnd != null) details.push(`Ends at ${formatMediaTime(stats.lastEnd)}`);
+  if (file) details.push(formatFileSize(file.size));
+  const text = details.join(" · ");
+  if (sourceSubtitleInfo.textContent !== text) sourceSubtitleInfo.textContent = text;
 }
 
 function updateReusableVisualContextOption() {
@@ -1365,6 +1501,8 @@ function acceptSelectedSourceFile() {
 function updateSelectedTranslatedFileLabel() {
   const file = translatedFileInput.files && translatedFileInput.files[0];
   selectedTranslatedFile.innerHTML = file ? escapeHtml(file.name) : `Optional second <code>.srt</code>`;
+  document.getElementById("clear-translated-subtitle")?.toggleAttribute("hidden", !file);
+  selectedTranslatedFile.title = file?.name || "";
   form?.classList.toggle("is-review-ready", Boolean(file));
   if (reviewExistingBtn) {
     reviewExistingBtn.setAttribute("aria-describedby", "selected-translated-file");
@@ -1376,6 +1514,7 @@ function updateSelectedTranslatedFileLabel() {
 
 function updateSelectedVideoFileLabel() {
   const file = videoFileInput?.files && videoFileInput.files[0];
+  document.getElementById("clear-uploaded-video")?.toggleAttribute("hidden", !file);
   if (selectedVideoFile) {
     selectedVideoFile.textContent = file
       ? `${file.name} (${formatFileSize(file.size)} workspace copy)`
@@ -1399,6 +1538,8 @@ function updateSelectedVideoFileLabel() {
 }
 
 function acceptSelectedVideo() {
+  videoSelectionRevision += 1;
+  setVideoFileFeedback();
   const file = videoFileInput?.files && videoFileInput.files[0];
   if (file) {
     reusableVideoSource = null;
@@ -1416,6 +1557,8 @@ function acceptSelectedVideo() {
 }
 
 function acceptLocalVideoPath() {
+  videoSelectionRevision += 1;
+  setVideoFileFeedback();
   const localPath = localVideoPathInput?.value.trim() || "";
   if (localPath) {
     reusableVideoSource = null;
@@ -1432,26 +1575,44 @@ function acceptLocalVideoPath() {
   updateSelectedVideoFileLabel();
 }
 
+function setVideoFileFeedback(message = "", tone = "error") {
+  if (!videoFileFeedback) return;
+  videoFileFeedback.textContent = message;
+  videoFileFeedback.hidden = !message;
+  videoFileFeedback.dataset.tone = tone;
+}
+
 async function requestLocalVideoPath(endpoint, button, waitingLabel) {
-  if (!button) return;
+  if (!button || localVideoSelectionBusy) return;
+  localVideoSelectionBusy = true;
+  const selectionRevision = videoSelectionRevision;
+  const pickerButtons = [pickLocalVideoBtn, dropLocalVideoBtn].filter(Boolean);
+  const wasFocused = document.activeElement === button;
   const originalLabel = button.textContent;
-  button.disabled = true;
+  for (const picker of pickerButtons) picker.disabled = true;
+  button.setAttribute("aria-busy", "true");
   button.textContent = waitingLabel;
+  setVideoFileFeedback();
   try {
     const response = await fetch(endpoint, { method: "POST" });
-    if (!response.ok) {
-      alert(await responseErrorDetail(response, "Could not open local video selection."));
-      return;
-    }
+    if (!response.ok) throw new Error(await responseErrorDetail(response, "Could not open local video selection."));
     const payload = await response.json();
     if (payload.cancelled) return;
+    if (selectionRevision !== videoSelectionRevision) {
+      setVideoFileFeedback("Your newer video selection was kept.", "info");
+      return;
+    }
     if (localVideoPathInput) localVideoPathInput.value = payload.path || "";
+    setupEditRevision += 1;
     acceptLocalVideoPath();
   } catch (error) {
-    alert(error?.message || "Could not open local video selection.");
+    if (selectionRevision === videoSelectionRevision) setVideoFileFeedback(error?.message || "Could not open local video selection.");
   } finally {
-    button.disabled = false;
+    localVideoSelectionBusy = false;
+    for (const picker of pickerButtons) picker.disabled = false;
+    button.removeAttribute("aria-busy");
     button.textContent = originalLabel;
+    if (wasFocused && document.activeElement === document.body) button.focus({ preventScroll: true });
   }
 }
 
@@ -1464,6 +1625,9 @@ async function dropLocalVideo() {
 }
 
 function clearLocalVideo() {
+  setupEditRevision += 1;
+  videoSelectionRevision += 1;
+  setVideoFileFeedback();
   reusableVideoSource = null;
   reusableVisualContextVideoChanged = Boolean(reusableVisualContextSource);
   if (localVideoPathInput) localVideoPathInput.value = "";
@@ -1518,6 +1682,8 @@ function updateReferenceTrackLabel(row) {
   const file = fileInputEl?.files && fileInputEl.files[0];
   if (!valueEl) return;
   valueEl.textContent = file ? file.name : "Choose supporting .srt";
+  valueEl.title = file?.name || "";
+  validateReferenceTrack(row);
 }
 
 function addReferenceTrackRow(language = "") {
@@ -1528,16 +1694,18 @@ function addReferenceTrackRow(language = "") {
     <div class="reference-track-row" data-reference-row="${escapeHtml(trackId)}">
       <label>
         <span class="label-row">Language</span>
-        <input type="text" data-reference-language value="${escapeHtml(language)}" placeholder="es, fr, ja..." />
+        <input type="text" data-reference-language value="${escapeHtml(language)}" placeholder="es, fr, ja..."
+          list="subtitle-language-options" autocapitalize="off" spellcheck="false" aria-describedby="${trackId}-error" />
       </label>
       <label class="secondary-file reference-track-picker" data-reference-picker="true" title="Optional supporting subtitle file used only as aligned context during translation.">
-        <input type="file" class="visually-hidden-file" data-reference-file accept=".srt" />
+        <input type="file" class="visually-hidden-file" data-reference-file accept=".srt" aria-describedby="${trackId}-error" />
         <span class="secondary-file-label">Reference Subtitle</span>
         <span class="secondary-file-value" data-reference-file-name>Choose supporting .srt</span>
       </label>
       <div class="reference-track-actions">
         <button type="button" class="ghost small" data-reference-remove="true">Remove</button>
       </div>
+      <p id="${trackId}-error" class="reference-track-error" data-reference-error role="status" hidden></p>
     </div>
   `);
   const row = referenceTracksEl.lastElementChild;
@@ -1554,24 +1722,65 @@ function addReferenceTrackRow(language = "") {
 function removeReferenceTrackRow(button) {
   const row = button?.closest(".reference-track-row");
   if (!row) return;
+  const nextRow = row.nextElementSibling || row.previousElementSibling;
+  setupEditRevision += 1;
   row.remove();
   renderReferenceTrackEmptyState();
+  (nextRow?.querySelector("[data-reference-language]") || addReferenceTrackBtn)?.focus();
   scheduleConsoleUiSave();
+}
+
+function isSubtitleFile(file) {
+  return /\.srt$/i.test(file?.name || "");
+}
+
+function setReferenceFileFeedback(message = "") {
+  if (!referenceFileFeedback) return;
+  referenceFileFeedback.textContent = message;
+  referenceFileFeedback.hidden = !message;
+}
+
+function validateReferenceTrack(row, requireComplete = false) {
+  const languageField = row.querySelector("[data-reference-language]");
+  const fileField = row.querySelector("[data-reference-file]");
+  const language = languageField?.value.trim() || "";
+  const file = fileField?.files?.[0] || null;
+  const error = row.querySelector("[data-reference-error]");
+  let invalidField = null;
+  let message = "";
+  if (file && !isSubtitleFile(file)) {
+    invalidField = fileField;
+    message = "Choose an .srt file for this track.";
+  } else if ((requireComplete || error?.hidden === false) && Boolean(language) !== Boolean(file)) {
+    invalidField = language ? fileField : languageField;
+    message = language ? "Choose the reference subtitle file." : "Enter the language of this reference subtitle.";
+  }
+  for (const field of [languageField, fileField]) {
+    if (field === invalidField) field?.setAttribute("aria-invalid", "true");
+    else field?.removeAttribute("aria-invalid");
+  }
+  if (error) {
+    if (error.textContent !== message) error.textContent = message;
+    error.hidden = !message;
+  }
+  return { language, file, invalidField };
 }
 
 function collectReferenceTracks() {
   if (!referenceTracksEl) return [];
   const rows = [...referenceTracksEl.querySelectorAll(".reference-track-row")];
   const tracks = [];
+  let firstInvalid = null;
   for (const row of rows) {
-    const language = row.querySelector("[data-reference-language]")?.value?.trim() || "";
-    const file = row.querySelector("[data-reference-file]")?.files?.[0] || null;
-    if (!language && !file) continue;
-    if (!language || !file) {
-      alert("Each reference track needs both a language code and a subtitle file.");
-      return null;
-    }
-    tracks.push({ language, file });
+    const { language, file, invalidField } = validateReferenceTrack(row, true);
+    if (invalidField) firstInvalid ||= invalidField;
+    else if (language && file) tracks.push({ language, file });
+  }
+  if (firstInvalid) {
+    if (referenceTracksCard) referenceTracksCard.open = true;
+    firstInvalid.closest(".reference-track-row")?.scrollIntoView({ block: "center" });
+    firstInvalid.focus({ preventScroll: true });
+    return null;
   }
   return tracks;
 }
@@ -1579,6 +1788,7 @@ function collectReferenceTracks() {
 function resetReferenceTrackRows() {
   if (!referenceTracksEl) return;
   referenceTracksEl.innerHTML = "";
+  setReferenceFileFeedback();
   renderReferenceTrackEmptyState();
   scheduleConsoleUiSave();
 }
@@ -1600,15 +1810,15 @@ function attachReferenceFileToRow(row, file) {
 function addReferenceTracksFromFiles(files) {
   const droppedFiles = [...(files || [])];
   if (!droppedFiles.length) return;
-  const invalid = droppedFiles.filter(file => !String(file?.name || "").toLowerCase().endsWith(".srt"));
-  if (invalid.length) {
-    alert("Only .srt files are supported.");
-    return;
-  }
+  if (referenceTracksCard) referenceTracksCard.open = true;
+  const validFiles = droppedFiles.filter(isSubtitleFile);
+  const skipped = droppedFiles.length - validFiles.length;
+  setReferenceFileFeedback(skipped ? `Skipped ${skipped} ${skipped === 1 ? "file" : "files"}. Choose .srt files for subtitle references.` : "");
+  if (validFiles.length) setupEditRevision += 1;
 
   const availableRows = emptyReferenceTrackRows();
   let firstCreatedOrFilledRow = null;
-  for (const file of droppedFiles) {
+  for (const file of validFiles) {
     const row = availableRows.shift() || addReferenceTrackRow();
     attachReferenceFileToRow(row, file);
     if (!firstCreatedOrFilledRow) {
@@ -1979,7 +2189,7 @@ function validationStat(jobId, label, value, className, tooltip, filter) {
       type="button"
       class="validation-stat ${className}"
       title="${escapeHtml(tooltip)}"
-      data-action="review-lines"
+      data-action="${document.body.classList.contains("modern-ui") ? "open-workspace" : "review-lines"}"
       data-id="${escapeHtml(jobId)}"
       data-filter="${escapeHtml(filter)}"
       ${numeric <= 0 ? "disabled" : ""}
@@ -1990,11 +2200,12 @@ function validationStat(jobId, label, value, className, tooltip, filter) {
   `;
 }
 
-function metricStat(label, value, className, tooltip) {
+function metricStat(label, value, className, tooltip, detail = "") {
   return `
     <div class="validation-stat ${className}" title="${escapeHtml(tooltip)}">
       <span class="validation-stat-label">${escapeHtml(label)}</span>
       <strong>${escapeHtml(String(value))}</strong>
+      ${detail ? `<small>${escapeHtml(detail)}</small>` : ""}
     </div>
   `;
 }
@@ -2376,11 +2587,13 @@ function rememberContextDraft(scope, root) {
 }
 
 function updateContextDraftState(scope, root) {
-  if (!document.body.classList.contains("modern-ui")) return;
   const key = scope === "snapshot" ? snapshotDraftKey(openSnapshotJobId, openSnapshotBatchIndex) : scopeDraftKey("main", editingJobId);
   const dirty = contextEditorDrafts.has(key) || (scope === "main" && contextLanguageTipsDrafts.has(editingJobId));
   const actions = root.closest?.("dialog")?.querySelector(".dialog-form > .actions");
   if (!actions) return;
+  const discard = actions.querySelector("[data-discard-context]");
+  if (discard) discard.hidden = !dirty;
+  if (!document.body.classList.contains("modern-ui")) return;
   let status = actions.querySelector(".modern-context-draft");
   if (!status) {
     status = document.createElement("span");
@@ -2461,6 +2674,7 @@ function removeContextRow(scope, kind, button) {
   const row = button.closest("[data-editor-row]");
   if (!row) return;
   const root = button.closest("dialog") || document;
+  const adjacent = row.nextElementSibling || row.previousElementSibling;
   row.remove();
   const draft = normalizeContextInput(readContextEditor(scope, root));
   if (scope === "snapshot" && openSnapshotJobId && openSnapshotBatchIndex !== null) {
@@ -2472,11 +2686,14 @@ function removeContextRow(scope, kind, button) {
   syncContextPreview(scope, root);
   updateContextEditorCounts(scope, root);
   rememberContextDraft(scope, root);
+  const target = adjacent?.querySelector("input") || root.querySelector(`[data-context-add="${kind}"][data-context-scope="${scope}"]`);
+  target?.focus();
 }
 
-function reviewWorkspaceUrl(jobId, filter = null) {
+function reviewWorkspaceUrl(jobId, filter = null, line = null) {
   const params = new URLSearchParams();
   if (filter) params.set("filter", filter);
+  if (Number.isSafeInteger(line) && line > 0) params.set("line", String(line));
   if (window.location.pathname !== "/legacy") params.set("from", "modern");
   const query = params.toString();
   return `/review/${encodeURIComponent(jobId)}${query ? `?${query}` : ""}`;
@@ -2497,6 +2714,7 @@ function renderContext(job) {
   const etaLabel = job.status === "processing" ? formatJobEta(job) : "Paused";
   const timeoutWarning = latestTimeoutWarning(job);
   const canResume = job.status === "paused" || job.status === "failed";
+  const isModern = document.body.classList.contains("modern-ui");
   const callProgress = currentModelCallProgress(job);
   const resumeLabel = job.status === "failed" ? "Resume Failed Job" : "Resume";
   const resumeTitle = document.body.classList.contains("modern-ui")
@@ -2511,7 +2729,7 @@ function renderContext(job) {
       </button>
       <div class="panel-head">
         <div>
-          <h2>Translation Context</h2>
+          <h2>${isModern ? "Translation status" : "Translation Context"}</h2>
           <div class="job-meta">Rolling card shared across batches</div>
         </div>
         ${statusBadge(job.status)}
@@ -2538,16 +2756,16 @@ function renderContext(job) {
       ` : ""}
       ${renderRuntimeActivity(job)}
       <div class="active-job-actions">
-        <button class="warn" data-action="pause" data-id="${job.id}" title="Pause after the current batch finishes. Safer than interrupting a request mid-generation." ${job.status !== "processing" ? "disabled" : ""}>Pause</button>
-        <button class="ghost" data-action="resume" data-id="${job.id}" title="${escapeHtml(resumeTitle)}" ${!canResume ? "disabled" : ""}>${escapeHtml(resumeLabel)}</button>
-        <a class="link-button" href="${reviewWorkspaceUrl(job.id)}" title="Open the dedicated table review workspace for this job.">Open Workspace</a>
+        ${!isModern || job.status === "processing" ? `<button class="warn" data-action="pause" data-id="${job.id}" title="Pause after the current batch finishes." ${job.status !== "processing" ? "disabled" : ""}>Pause</button>` : ""}
+        ${!isModern || canResume ? `<button class="ghost" data-action="resume" data-id="${job.id}" title="${escapeHtml(resumeTitle)}" ${!canResume ? "disabled" : ""}>${escapeHtml(resumeLabel)}</button>` : ""}
+        <a class="link-button" href="${reviewWorkspaceUrl(job.id)}">${isModern ? "Open subtitles" : "Open Workspace"}</a>
         <details class="job-more-actions" data-job-more="${escapeHtml(job.id)}" ${expandedJobMoreActions.has(job.id) ? "open" : ""}>
           <summary>More</summary>
           <div>
             <button class="ghost" data-action="review-lines" data-id="${job.id}" data-filter="all">Review Lines</button>
             ${canResume && document.body.classList.contains("modern-ui") ? `<button class="ghost" data-action="resume-defaults" data-id="${job.id}" title="Adopt the current Prompt defaults templates, token limit, and timeout before resuming.">Resume with prompt defaults</button>` : ""}
             <button class="ghost" data-action="edit" data-id="${job.id}" ${job.job_kind === "review" ? "disabled" : ""}>Edit Context</button>
-            <button class="danger ghost" data-action="stop" data-id="${job.id}" ${(job.status !== "processing" && job.status !== "paused") ? "disabled" : ""}>Stop Job</button>
+            <button class="danger ghost" data-action="stop" data-id="${job.id}" ${["queued", "processing", "paused"].includes(job.status) ? "" : "disabled"}>Stop Job</button>
           </div>
         </details>
       </div>
@@ -2555,9 +2773,10 @@ function renderContext(job) {
       <div class="validation-summary">
         ${metricStat(
           "Translated",
-          `${translatedCount}/${sourceCount || 0}${job.status === "processing" ? ` · ETA ${etaLabel}` : ""}`,
+          `${translatedCount}/${sourceCount || 0}`,
           "is-progress",
           "Current translated line count out of total source subtitle lines. ETA is adaptive and recalculated after each completed batch.",
+          job.status === "processing" ? `ETA ${etaLabel}` : "",
         )}
         ${validationStat(
           job.id,
@@ -2671,13 +2890,46 @@ function jobNeedsAttention(job) {
     || counts.error > 0;
 }
 
+function readPinnedJobs() {
+  const ids = readLocalJson(PINNED_JOBS_KEY, []);
+  return new Set(Array.isArray(ids) ? ids.filter(id => typeof id === "string") : []);
+}
+
+function isJobPinned(jobId) {
+  return pinnedJobIds.has(jobId);
+}
+
+function toggleJobPin(jobId) {
+  const pinned = !isJobPinned(jobId);
+  if (pinned) pinnedJobIds.add(jobId);
+  else pinnedJobIds.delete(jobId);
+  if (writeLocalJson(PINNED_JOBS_KEY, [...pinnedJobIds])) {
+    showConsoleToast(pinned ? "Job pinned." : "Job unpinned.", "success");
+  } else {
+    showConsoleToast("Pin updated for this tab. Browser storage is unavailable.", "warning");
+  }
+  renderJobs(currentJobs);
+  window.dispatchEvent(new Event("subtitle-studio:job-pins-changed"));
+}
+
+window.addEventListener("storage", event => {
+  if (event.key !== PINNED_JOBS_KEY) return;
+  pinnedJobIds = readPinnedJobs();
+  renderJobs(currentJobs);
+  window.dispatchEvent(new Event("subtitle-studio:job-pins-changed"));
+});
+
+function normalizeSearchText(value) {
+  return String(value ?? "").normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 function filterJobs(jobs) {
-  const needle = currentJobsSearch.trim().toLowerCase();
+  const terms = normalizeSearchText(currentJobsSearch).split(" ").filter(Boolean);
   return jobs.filter(job => {
     if (currentJobsFilter === "active" && !["queued", "processing", "paused"].includes(job.status)) return false;
     if (currentJobsFilter === "completed" && job.status !== "completed") return false;
     if (currentJobsFilter === "attention" && !jobNeedsAttention(job)) return false;
-    if (!needle) return true;
+    if (!terms.length) return true;
     const haystack = [
       job.display_title,
       job.display_filename,
@@ -2689,12 +2941,16 @@ function filterJobs(jobs) {
       job?.settings?.source_language,
       job?.settings?.target_language,
       job.message,
-    ].filter(Boolean).join("\n").toLowerCase();
-    return haystack.includes(needle);
+    ].filter(Boolean).join("\n");
+    const text = normalizeSearchText(haystack);
+    return terms.every(term => text.includes(term));
   });
 }
 
 function updateJobsToolbar(jobs, visibleJobs) {
+  const query = Boolean(jobsSearchEl?.value);
+  if (jobsSearchClearBtn) jobsSearchClearBtn.hidden = !query;
+  jobsSearchEl?.closest(".jobs-search-box")?.classList.toggle("has-query", query);
   const counts = {
     all: jobs.length,
     active: jobs.filter(job => ["queued", "processing", "paused"].includes(job.status)).length,
@@ -2707,13 +2963,14 @@ function updateJobsToolbar(jobs, visibleJobs) {
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
     const count = button.querySelector("[data-jobs-filter-count]");
-    if (count) count.textContent = String(counts[key] || 0);
+    if (count && count.textContent !== String(counts[key] || 0)) count.textContent = String(counts[key] || 0);
   }
   if (jobsResultSummaryEl) {
     const filtered = currentJobsFilter !== "all" || currentJobsSearch.trim();
-    jobsResultSummaryEl.textContent = filtered
+    const summary = filtered
       ? `${visibleJobs.length} of ${jobs.length} saved jobs shown`
       : `${jobs.length} saved job${jobs.length === 1 ? "" : "s"}`;
+    if (jobsResultSummaryEl.textContent !== summary) jobsResultSummaryEl.textContent = summary;
   }
   const evidenceJobs = visibleJobs.filter(job => (job.reference_tracks || []).length || job?.settings?.adaptive_vision || job?.settings?.visual_scene_context);
   const allCollapsed = evidenceJobs.length > 0 && evidenceJobs.every(job => collapsedJobAuxiliary.has(job.id));
@@ -2734,6 +2991,14 @@ function captureJobsFocus() {
   if (active.matches("[data-action][data-id]")) {
     return { type: "action", action: active.dataset.action, id: active.dataset.id };
   }
+  if (active.matches("[data-close-mobile-job]")) return { type: "close-mobile-job" };
+  if (active.matches("[data-character-search]")) {
+    return { type: "character-search", start: active.selectionStart, end: active.selectionEnd };
+  }
+  if (active.matches("[data-character-page]")) return { type: "character-page", direction: active.dataset.characterPage };
+  if (active.matches("[data-character-name]")) return { type: "character", name: active.dataset.characterName };
+  if (active.id === "jobs-page-size") return { type: "page-size" };
+  if (active.matches("[data-jobs-page]")) return { type: "page", direction: active.dataset.jobsPage };
   const vision = active.closest("[data-vision-frame][data-vision-job]");
   if (vision) return { type: "vision", jobId: vision.dataset.visionJob, frameId: vision.dataset.visionFrame };
   const more = active.closest("[data-job-more]");
@@ -2755,6 +3020,21 @@ function restoreJobsFocus(key) {
   const all = selector => roots.flatMap(root => [...root.querySelectorAll(selector)]);
   if (key.type === "action") {
     target = all("[data-action][data-id]").find(item => item.dataset.action === key.action && item.dataset.id === key.id);
+  } else if (key.type === "close-mobile-job") {
+    target = jobsEl.querySelector("[data-close-mobile-job]");
+  } else if (key.type === "character-search") {
+    target = activeJobCard.querySelector("[data-character-search]");
+  } else if (key.type === "character-page") {
+    target = activeJobCard.querySelector(`[data-character-page="${key.direction}"]:not(:disabled)`)
+      || activeJobCard.querySelector("[data-character-search]");
+  } else if (key.type === "character") {
+    target = all("[data-character-name]:not([hidden])").find(card => card.dataset.characterName === key.name)
+      || activeJobCard.querySelector("[data-character-search]");
+  } else if (key.type === "page-size") {
+    target = jobsEl.querySelector("#jobs-page-size");
+  } else if (key.type === "page") {
+    target = jobsEl.querySelector(`[data-jobs-page="${key.direction}"]:not(:disabled)`)
+      || jobsEl.querySelector("[data-jobs-page]:not(:disabled), #jobs-page-size");
   } else if (key.type === "vision") {
     target = all("[data-vision-frame][data-vision-job]").find(item => item.dataset.visionJob === key.jobId && item.dataset.visionFrame === key.frameId);
   } else if (key.type === "more") {
@@ -2769,6 +3049,9 @@ function restoreJobsFocus(key) {
     target = all("a[href^='/review/']").find(item => item.getAttribute("href") === key.href);
   }
   target?.focus({ preventScroll: true });
+  if (key.type === "character-search" && Number.isInteger(key.start) && Number.isInteger(key.end)) {
+    target?.setSelectionRange(key.start, key.end);
+  }
 }
 
 function jobCardRenderSignature(job) {
@@ -2847,25 +3130,32 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
       <button data-action="open-workspace" data-id="${job.id}">Open subtitles</button>
       ${job.status === "completed" ? `<button data-action="download" data-id="${job.id}">Download</button>` : ""}
       <button data-action="logs" data-id="${job.id}">Open log</button>
+      <button data-action="pin" data-id="${job.id}">${isJobPinned(job.id) ? "Unpin job" : "Pin job"}</button>
       <button data-action="reload-job" data-id="${job.id}" ${canReloadJob ? "" : "disabled"}>${reloadText}</button>
       <button data-action="edit" data-id="${job.id}" ${job?.job_kind !== "review" ? "" : "disabled"}>Edit context</button>
       <button data-action="review-lines" data-id="${job.id}" data-filter="all" ${jobIssueCount(job) ? "" : "disabled"}>Review lines</button>
       <button class="danger" data-action="delete-job" data-id="${job.id}" ${(job.status === "processing" || job.status === "queued") ? "disabled" : ""}>Delete job</button>`;
   };
-  const sortedJobs = [...visibleJobs].sort((left, right) => {
-    if (currentJobsSort === "title") {
-      return String(left.display_title || left.title || left.display_filename || left.filename || "").localeCompare(String(right.display_title || right.title || right.display_filename || right.filename || ""));
-    }
-    if (currentJobsSort === "status") {
-      return String(left.status || "").localeCompare(String(right.status || ""));
-    }
-    return 0;
-  });
-  if (!sortedJobs.some(job => job.id === selectedJobsLibraryId)) {
-    selectedJobsLibraryId = sortedJobs[0]?.id || "";
+  const sortedJobs = [...visibleJobs];
+  if (currentJobsSort === "title") {
+    const jobTitle = job => String(job.display_title || job.title || job.display_filename || job.filename || "");
+    sortedJobs.sort((left, right) => JOB_TITLE_ORDER.compare(jobTitle(left), jobTitle(right)));
+  } else if (currentJobsSort === "status") {
+    sortedJobs.sort((left, right) => String(left.status || "").localeCompare(String(right.status || "")));
+  } else if (currentJobsSort === "pinned") {
+    sortedJobs.sort((left, right) => Number(isJobPinned(right.id)) - Number(isJobPinned(left.id)));
   }
-  const selected = sortedJobs.find(job => job.id === selectedJobsLibraryId) || null;
-  const rowMarkup = sortedJobs.map(job => {
+  libraryJobsInOrder = sortedJobs;
+  let selectedIndex = sortedJobs.findIndex(job => job.id === selectedJobsLibraryId);
+  if (selectedIndex < 0) {
+    selectedJobsLibraryId = sortedJobs[0]?.id || "";
+    selectedIndex = 0;
+  }
+  const selected = sortedJobs[selectedIndex];
+  const size = jobsPageSize || Math.max(1, sortedJobs.length);
+  const start = Math.floor(selectedIndex / size) * size;
+  const end = Math.min(start + size, sortedJobs.length);
+  const rowMarkup = sortedJobs.slice(start, end).map(job => {
     const counts = jobReviewCounts(job);
     const sourceCount = jobSourceCount(job);
     const translatedCount = jobTranslatedCount(job);
@@ -2875,11 +3165,12 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
     const targetLanguage = escapeHtml(job?.settings?.target_language || "n/a");
     const model = escapeHtml(job?.settings?.model || "No model");
     const selectedClass = job.id === selectedJobsLibraryId ? " is-selected" : "";
+    const pinMark = isJobPinned(job.id) ? '<span class="job-pin-mark" aria-hidden="true">★</span> ' : "";
     return `
-      <article class="modern-job-row${selectedClass}" data-job-id="${escapeHtml(job.id)}" tabindex="0" aria-current="${job.id === selectedJobsLibraryId}" aria-label="${title}, ${sourceLanguage} to ${targetLanguage}, ${escapeHtml(job.status)}">
+      <article class="modern-job-row${selectedClass}" data-job-id="${escapeHtml(job.id)}" tabindex="0" aria-current="${job.id === selectedJobsLibraryId}" aria-label="${title}, ${sourceLanguage} to ${targetLanguage}, ${escapeHtml(job.status)}${pinMark ? ", pinned" : ""}">
         <div class="modern-job-row-identity">
           ${statusBadge(job.status)}
-          <strong title="${title}">${title}</strong>
+          <strong title="${title}">${pinMark}${title}</strong>
           <span title="${filename}">${filename}</span>
         </div>
         <span class="modern-job-language">${sourceLanguage} → ${targetLanguage}</span>
@@ -2896,14 +3187,14 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
           ${!counts.suspect && !counts.fixed && !counts.error ? '<span class="is-clear">—</span>' : ""}
         </div>
         <details class="job-more-actions modern-job-row-menu" ${openModernJobMenuId === job.id ? "open" : ""}>
-          <summary class="modern-job-row-more ghost" role="button" aria-haspopup="menu" aria-expanded="${openModernJobMenuId === job.id}" aria-label="Open job actions" data-modern-row-menu="${escapeHtml(job.id)}">•••</summary>
-          <div>${actionsMarkup(job)}</div>
+          <summary class="modern-job-row-more ghost" role="button" aria-controls="job-actions-${escapeHtml(job.id)}" aria-expanded="${openModernJobMenuId === job.id}" aria-label="Open job actions" data-modern-row-menu="${escapeHtml(job.id)}">•••</summary>
+          <div id="job-actions-${escapeHtml(job.id)}">${actionsMarkup(job)}</div>
         </details>
       </article>`;
   }).join("");
 
   if (!selected) {
-    return `<div class="modern-jobs-library"><div class="job-list"><div class="jobs-empty-filter"><strong>No matching jobs</strong><span>Try another status or search term. No jobs were removed.</span></div></div></div>`;
+    return `<div class="jobs-empty-filter"><strong>No matching jobs</strong><span>Try a different search or filter.</span><button type="button" class="ghost" data-clear-jobs-filters>Show all jobs</button></div>`;
   }
 
   const counts = jobReviewCounts(selected);
@@ -2933,15 +3224,28 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
   return `
     <div class="modern-jobs-library">
       <div class="modern-jobs-table">
+        ${sortedJobs.length > DEFAULT_JOBS_PAGE_SIZE ? `
+          <nav class="jobs-pagination" aria-label="Saved job pages">
+            <span class="jobs-page-range" role="status">${(start + 1).toLocaleString()}–${end.toLocaleString()} of ${sortedJobs.length.toLocaleString()}</span>
+            <div class="jobs-page-controls">
+              <label class="sr-only" for="jobs-page-size">Saved jobs per page</label>
+              <select id="jobs-page-size">
+                ${JOBS_PAGE_SIZES.map(pageSize => `<option value="${pageSize}" ${jobsPageSize === pageSize ? "selected" : ""}>${pageSize ? `${pageSize} per page` : "Show all"}</option>`).join("")}
+              </select>
+              <button type="button" class="ghost" data-jobs-page="-1" aria-label="Previous saved jobs page" ${start === 0 ? "disabled" : ""}>←</button>
+              <button type="button" class="ghost" data-jobs-page="1" aria-label="Next saved jobs page" ${end >= sortedJobs.length ? "disabled" : ""}>→</button>
+            </div>
+          </nav>` : ""}
         <div class="modern-jobs-columns" aria-hidden="true"><span>Title / file</span><span>Language</span><span>Model</span><span>Progress</span><span>Validation</span><span></span></div>
         <div class="job-list">${rowMarkup}</div>
       </div>
       <aside class="modern-job-inspector" data-job-id="${escapeHtml(selected.id)}">
+        <button type="button" class="ghost modern-job-back" data-close-mobile-job>← Saved jobs</button>
         <div class="modern-job-inspector-head">
-          <div>${statusBadge(selected.status)}<h3>${detailTitle}</h3></div>
+          <div>${statusBadge(selected.status)}<h3>${isJobPinned(selected.id) ? '<span class="job-pin-mark" role="img" aria-label="Pinned">★</span> ' : ""}${detailTitle}</h3></div>
           <details class="job-more-actions modern-inspector-head-menu" ${openModernInspectorMenu === "head" ? "open" : ""}>
-            <summary class="modern-inspector-more ghost" role="button" aria-haspopup="menu" aria-expanded="${openModernInspectorMenu === "head"}" aria-label="More job actions" data-modern-inspector-menu="head">•••</summary>
-            <div>${actionsMarkup(selected)}</div>
+            <summary class="modern-inspector-more ghost" role="button" aria-controls="job-inspector-header-actions" aria-expanded="${openModernInspectorMenu === "head"}" aria-label="More job actions" data-modern-inspector-menu="head">•••</summary>
+            <div id="job-inspector-header-actions">${actionsMarkup(selected)}</div>
           </details>
         </div>
         <div class="modern-job-inspector-file">${filename}</div>
@@ -2968,11 +3272,51 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
           <details><summary><span>Reference tracks</span><small>${referenceTracks.length || "None"}</small></summary>${referenceTracks.length ? `<div class="reference-track-summary-list">${referenceTracks.map(track => renderReferenceTrackSummary(track, true, sourceCount)).join("")}</div>` : '<div class="job-meta">No reference subtitle tracks.</div>'}</details>
         </div>` : ""}
         <details class="job-more-actions modern-inspector-actions-menu" ${openModernInspectorMenu === "footer" ? "open" : ""}>
-          <summary role="button" aria-haspopup="menu" aria-expanded="${openModernInspectorMenu === "footer"}" data-modern-inspector-menu="footer">More actions</summary>
-          <div>${actionsMarkup(selected)}</div>
+          <summary role="button" aria-controls="job-inspector-footer-actions" aria-expanded="${openModernInspectorMenu === "footer"}" data-modern-inspector-menu="footer">More actions</summary>
+          <div id="job-inspector-footer-actions">${actionsMarkup(selected)}</div>
         </details>
       </aside>
     </div>`;
+}
+
+function openJobsLibraryRow(jobId) {
+  if (!jobId) return;
+  selectedJobsLibraryId = jobId;
+  closeJobActionMenus();
+  if (mobileJobsLayout.matches) {
+    mobileJobsListScrollTop = window.scrollY;
+    mobileJobsDetailId = jobId;
+    document.body.setAttribute("data-mobile-job-detail", "");
+  }
+  renderJobs(currentJobs);
+  scheduleConsoleUiSave();
+  if (mobileJobsDetailId === jobId) {
+    window.scrollTo({ top: 0, behavior: "instant" });
+    jobsEl.querySelector("[data-close-mobile-job]")?.focus({ preventScroll: true });
+  }
+}
+
+function closeMobileJobDetails({ restoreFocus = false } = {}) {
+  if (!mobileJobsDetailId) return;
+  const previous = mobileJobsDetailId;
+  mobileJobsDetailId = "";
+  document.body.removeAttribute("data-mobile-job-detail");
+  if (!restoreFocus) return;
+  window.scrollTo({ top: mobileJobsListScrollTop, behavior: "instant" });
+  const row = jobsEl.querySelector(`.modern-job-row[data-job-id="${CSS.escape(previous)}"]`);
+  (row || jobsSearchEl)?.focus({ preventScroll: true });
+}
+
+function moveSavedJobsPage(direction) {
+  if (!jobsPageSize) return;
+  const selectedIndex = libraryJobsInOrder.findIndex(job => job.id === selectedJobsLibraryId);
+  const start = Math.floor(selectedIndex / jobsPageSize) * jobsPageSize;
+  const next = libraryJobsInOrder[start + jobsPageSize * direction];
+  if (!next) return;
+  selectedJobsLibraryId = next.id;
+  renderJobs(currentJobs);
+  scheduleConsoleUiSave();
+  jobsEl.querySelector(".modern-jobs-table")?.scrollIntoView({ block: "start", behavior: "instant" });
 }
 
 function renderJobs(jobs) {
@@ -2980,8 +3324,13 @@ function renderJobs(jobs) {
   captureVisionRailScrolls(activeJobCard);
   captureVisionRailScrolls(jobsEl);
   if (!jobs.length) {
+    libraryJobsInOrder = [];
+    selectedJobsLibraryId = "";
+    closeMobileJobDetails();
     updateJobsToolbar(jobs, []);
-    jobsEl.innerHTML = `<p class="job-meta">No jobs yet.</p>`;
+    jobsEl.innerHTML = document.body.classList.contains("modern-ui")
+      ? '<div class="jobs-empty-filter"><strong>No saved jobs yet</strong><span>Translate a subtitle or import an existing translation for review.</span><button type="button" data-modern-view="setup">New translation</button></div>'
+      : '<p class="job-meta">No jobs yet.</p>';
     activeJobCard.classList.add("hidden");
     activeJobCard.innerHTML = "";
     activeJobRenderSignature = "";
@@ -3040,17 +3389,10 @@ function renderJobs(jobs) {
   }
 
   const visibleJobs = filterJobs(jobs);
-  const visibleJobIds = new Set(visibleJobs.map(job => job.id));
-  const nextCardSignatures = new Map(jobs.map(job => [job.id, jobCardRenderSignature(job)]));
   updateJobsToolbar(jobs, visibleJobs);
-  const counts = jobs.reduce((acc, job) => {
-    acc.total += 1;
-    acc[job.status] = (acc[job.status] || 0) + 1;
-    return acc;
-  }, { total: 0, queued: 0, processing: 0, paused: 0, completed: 0, failed: 0, cancelled: 0 });
-  const attentionCount = jobs.filter(jobNeedsAttention).length;
 
   if (document.body.classList.contains("modern-ui")) {
+    if (mobileJobsDetailId && !visibleJobs.some(job => job.id === mobileJobsDetailId)) closeMobileJobDetails();
     const previousInspector = jobsEl.querySelector(".modern-job-inspector");
     const inspectorScroll = previousInspector?.scrollTop || 0;
     const previousInspectorId = previousInspector?.dataset.jobId;
@@ -3064,6 +3406,15 @@ function renderJobs(jobs) {
     });
     return;
   }
+
+  const visibleJobIds = new Set(visibleJobs.map(job => job.id));
+  const nextCardSignatures = new Map(jobs.map(job => [job.id, jobCardRenderSignature(job)]));
+  const counts = jobs.reduce((acc, job) => {
+    acc.total += 1;
+    acc[job.status] = (acc[job.status] || 0) + 1;
+    return acc;
+  }, { total: 0, queued: 0, processing: 0, paused: 0, completed: 0, failed: 0, cancelled: 0 });
+  const attentionCount = jobs.filter(jobNeedsAttention).length;
 
   const nextJobsMarkup = `
     <div class="jobs-summary">
@@ -3196,8 +3547,116 @@ function renderJobs(jobs) {
   requestAnimationFrame(() => restoreJobsFocus(focusKey));
 }
 
+function logBatchKey(entry) {
+  return hasBatchIndex(entry.batch_index) ? String(Number(entry.batch_index)) : "system";
+}
+
+function updateLogBatchOptions(job) {
+  const select = logDialogBody.querySelector("#log-event-batch");
+  if (!select || (select === document.activeElement && select.dataset.options !== undefined)) return;
+  const batchChoices = new Set((job.logs || []).map(logBatchKey));
+  const selected = logEventFilters.get(job.id)?.batch || "";
+  if (selected) batchChoices.add(selected);
+  const choices = [...batchChoices].sort((left, right) => {
+    if (left === "system") return -1;
+    if (right === "system") return 1;
+    return Number(left) - Number(right);
+  });
+  const signature = choices.join(",");
+  if (select.dataset.options !== signature) {
+    select.replaceChildren(new Option("All batches", ""), ...choices.map(value =>
+      new Option(value === "system" ? "System events" : `Batch ${value}`, value)
+    ));
+    select.dataset.options = signature;
+  }
+  select.value = selected;
+  select.hidden = choices.length <= 1 && !selected;
+}
+
+function filteredLogEvents(job) {
+  const logs = Array.isArray(job.logs) ? job.logs : [];
+  const filter = logEventFilters.get(job.id) || {};
+  const query = normalizeSearchText(filter.query);
+  return [...logs].reverse().filter(entry => {
+    const level = entry.level || "info";
+    if (filter.level && level !== filter.level) return false;
+    if (filter.batch && logBatchKey(entry) !== filter.batch) return false;
+    const batch = hasBatchIndex(entry.batch_index) ? `Batch ${entry.batch_index}` : "System";
+    return !query || normalizeSearchText([entry.message, level, batch].join(" ")).includes(query);
+  });
+}
+
+function updateLogEventList(job) {
+  const list = logDialogBody.querySelector("[data-log-events]");
+  if (!list) return;
+  updateLogBatchOptions(job);
+  const entries = filteredLogEvents(job);
+  const total = Array.isArray(job.logs) ? job.logs.length : 0;
+  const results = logDialogBody.querySelector("[data-log-event-results]");
+  const resultText = entries.length === total
+    ? `${total} ${total === 1 ? "event" : "events"} · newest first`
+    : `${entries.length} of ${total} events`;
+  if (results && results.textContent !== resultText) results.textContent = resultText;
+  const copy = logDialogBody.querySelector("[data-log-copy-events]");
+  if (copy) copy.disabled = !entries.length;
+  list.innerHTML = entries.length ? entries.map(entry => {
+    const level = escapeHtml(entry.level || "info");
+    const batch = hasBatchIndex(entry.batch_index) ? `Batch ${Number(entry.batch_index)}` : "System";
+    return `
+      <article class="log-entry">
+        <div class="log-entry-head">
+          <span class="log-time">${escapeHtml(formatTimestamp(entry.timestamp))}</span>
+          <span class="log-badge ${level}">${level}</span>
+          <span class="log-batch">${escapeHtml(batch)}</span>
+        </div>
+        <div class="log-message">${escapeHtml(entry.message || "")}</div>
+      </article>
+    `;
+  }).join("") : `<p class="job-meta">${total ? "No events match these filters." : "No verbose events yet."}</p>`;
+}
+
+function refreshOpenLogDialog(job) {
+  const active = document.activeElement;
+  const eventsTab = logDialogBody?.querySelector('[data-log-tab="events"]');
+  if (!logDialog?.open || !logDialogBody.contains(active) || !eventsTab) {
+    renderLogDialog(job, { preserveScroll: true });
+    return;
+  }
+  displayedLogJob = job;
+  const scrollTop = logDialogBody.scrollTop;
+  const scrollHeight = logDialogBody.scrollHeight;
+  const text = `Events ${job.logs?.length || 0}`;
+  if (eventsTab.textContent !== text) eventsTab.textContent = text;
+  updateLogEventList(job);
+  if (scrollTop > 24 && eventsTab.getAttribute("aria-selected") === "true") {
+    logDialogBody.scrollTop = Math.max(0, scrollTop + logDialogBody.scrollHeight - scrollHeight);
+  }
+}
+
+function setLogTab(tab) {
+  if (!openLogJobId) return;
+  const selected = logDialogBody.querySelector(`[data-log-tab="${CSS.escape(tab)}"]:not(:disabled)`);
+  if (!selected) return;
+  logDialogTabs.set(openLogJobId, tab);
+  for (const item of logDialogBody.querySelectorAll("[data-log-tab]")) {
+    const active = item === selected;
+    item.classList.toggle("active", active);
+    item.setAttribute("aria-selected", String(active));
+    item.tabIndex = active ? 0 : -1;
+  }
+  for (const panel of logDialogBody.querySelectorAll("[data-log-panel]")) {
+    const active = panel.dataset.logPanel === tab;
+    panel.classList.toggle("active", active);
+    panel.hidden = !active;
+  }
+  logDialogBody.scrollTop = 0;
+  selected.focus({ preventScroll: true });
+  scheduleConsoleUiSave();
+}
+
 function renderLogDialog(job, options = {}) {
   if (!job || !logDialogTitle || !logDialogBody) return;
+  displayedLogJob = job;
   captureVisionRailScrolls(logDialogBody);
   const savedReading = options.restoreReading ? logDialogReadingState.get(job.id) : null;
   const preserveScroll = Boolean(options.preserveScroll || savedReading);
@@ -3215,12 +3674,11 @@ function renderLogDialog(job, options = {}) {
   const visionEnabled = adaptiveVisionEnabled || sceneVisionEnabled;
   const sourceCount = Number(Array.isArray(job.original_lines) ? job.original_lines.length : 0);
   const translatedCount = Number(Array.isArray(job.translated_lines) ? job.translated_lines.length : 0);
-  const latestLogs = [...logs].reverse();
-  const latestEvent = latestLogs[0] || null;
-  const latestBatch = latestEvent && hasBatchIndex(latestEvent.batch_index) ? `Batch ${Number(latestEvent.batch_index)}` : "System";
-  const latestLevel = escapeHtml(latestEvent?.level || "info");
   const timeoutInfo = currentRequestTimeoutInfo(job);
-  const activeTab = logDialogTabs.get(job.id) || "events";
+  const savedTab = logDialogTabs.get(job.id);
+  const availableTabs = { references: referenceTracks.length, vision: visionEnabled, issues: issues.length };
+  const activeTab = availableTabs[savedTab] ? savedTab : "events";
+  const eventFilter = logEventFilters.get(job.id) || {};
   const issueCount = issues.length;
   if (document.body.classList.contains("modern-ui")) {
     logDialogTitle.textContent = "Job log";
@@ -3235,17 +3693,13 @@ function renderLogDialog(job, options = {}) {
   } else {
     logDialogTitle.textContent = `${title} Log`;
   }
-  if (!logs.length && !issues.length && !referenceTracks.length && !visionEnabled) {
-    logDialogBody.innerHTML = `<p class="job-meta">No verbose events yet.</p>`;
-    return;
-  }
   logDialogBody.innerHTML = `
     <div class="log-tabs" role="tablist" aria-label="Log sections">
       <button type="button" role="tab" id="log-tab-events" aria-controls="log-panel-events" aria-selected="${activeTab === "events"}" tabindex="${activeTab === "events" ? "0" : "-1"}" class="log-tab ${activeTab === "events" ? "active" : ""}" data-log-tab="events">Events ${escapeHtml(String(logs.length))}</button>
       <button type="button" role="tab" id="log-tab-references" aria-controls="log-panel-references" aria-selected="${activeTab === "references"}" tabindex="${activeTab === "references" ? "0" : "-1"}" class="log-tab ${activeTab === "references" ? "active" : ""}" data-log-tab="references" ${referenceTracks.length ? "" : "disabled"}>References ${escapeHtml(String(referenceTracks.length))}</button>
       <button type="button" role="tab" id="log-tab-vision" aria-controls="log-panel-vision" aria-selected="${activeTab === "vision"}" tabindex="${activeTab === "vision" ? "0" : "-1"}" class="log-tab ${activeTab === "vision" ? "active" : ""}" data-log-tab="vision" ${visionEnabled ? "" : "disabled"}>Vision ${escapeHtml(String(visualObservations.length + (job.visual_scene_contexts || []).length))}</button>
       <button type="button" role="tab" id="log-tab-issues" aria-controls="log-panel-issues" aria-selected="${activeTab === "issues"}" tabindex="${activeTab === "issues" ? "0" : "-1"}" class="log-tab ${activeTab === "issues" ? "active" : ""}" data-log-tab="issues" ${issueCount ? "" : "disabled"}>Issues ${escapeHtml(String(issueCount))}</button>
-      <span class="log-follow-state">${preserveScroll && !wasNearTop ? "Reading position locked" : "Following newest"}</span>
+      <button type="button" class="ghost log-follow-state" data-log-newest>${preserveScroll && !wasNearTop ? "Jump to newest" : "At newest"}</button>
     </div>
     <div class="log-overview">
       <div class="log-overview-item">
@@ -3273,37 +3727,20 @@ function renderLogDialog(job, options = {}) {
     </div>
     ${renderRuntimeActivity(job)}
     <section role="tabpanel" id="log-panel-events" aria-labelledby="log-tab-events" class="log-tab-panel ${activeTab === "events" ? "active" : ""}" data-log-panel="events" ${activeTab === "events" ? "" : "hidden"}>
-      ${latestEvent ? `
-        <article class="log-entry latest ${latestLevel}">
-          <div class="log-entry-head">
-            <span class="log-badge ${latestLevel}">latest</span>
-            <span class="log-time">${escapeHtml(formatTimestamp(latestEvent.timestamp))}</span>
-            <span class="log-batch">${escapeHtml(latestBatch)}</span>
-          </div>
-          <div class="log-message">${escapeHtml(latestEvent.message || "")}</div>
-        </article>
-      ` : ""}
       <div class="log-section">
-        <div class="log-section-head">
-          <div class="mini-eyebrow">Newest Events First</div>
-          <div class="job-meta">${escapeHtml(String(logs.length))} event${logs.length === 1 ? "" : "s"}</div>
+        <div class="log-event-tools">
+          <input type="search" id="log-event-search" aria-label="Search log events" placeholder="Search messages or batches" autocomplete="off" value="${escapeHtml(eventFilter.query || "")}" />
+          <select id="log-event-level" aria-label="Filter log level">
+            <option value="">All levels</option>
+            ${["error", "warn", "info", "debug"].map(level => `<option value="${level}" ${eventFilter.level === level ? "selected" : ""}>${level === "warn" ? "Warning" : level[0].toUpperCase() + level.slice(1)}</option>`).join("")}
+          </select>
+          <select id="log-event-batch" aria-label="Filter log batch" hidden></select>
+          <button type="button" class="ghost" data-log-copy-events>Copy events</button>
         </div>
-        <div class="log-list">
-        ${latestLogs.map(entry => {
-          const level = escapeHtml(entry.level || "info");
-          const batch = hasBatchIndex(entry.batch_index) ? `Batch ${Number(entry.batch_index)}` : "System";
-          return `
-            <article class="log-entry">
-              <div class="log-entry-head">
-                <span class="log-time">${escapeHtml(formatTimestamp(entry.timestamp))}</span>
-                <span class="log-badge ${level}">${level}</span>
-                <span class="log-batch">${escapeHtml(batch)}</span>
-              </div>
-              <div class="log-message">${escapeHtml(entry.message || "")}</div>
-            </article>
-          `;
-        }).join("")}
-        </div>
+        <div class="job-meta log-copy-feedback" data-log-copy-feedback role="status"></div>
+        <textarea id="log-copy-value" aria-label="Filtered log events to copy" rows="4" readonly hidden></textarea>
+        <div class="job-meta log-event-results" data-log-event-results role="status"></div>
+        <div class="log-list" data-log-events></div>
       </div>
     </section>
     <section role="tabpanel" id="log-panel-references" aria-labelledby="log-tab-references" class="log-tab-panel ${activeTab === "references" ? "active" : ""}" data-log-panel="references" ${activeTab === "references" ? "" : "hidden"}>
@@ -3373,7 +3810,7 @@ function renderLogDialog(job, options = {}) {
             <article class="issue-entry ${escapeHtml(issue.status || "suspect")}">
               <div class="issue-entry-head">
                 <span class="log-badge ${escapeHtml(issue.status || "suspect")}">${escapeHtml(issue.status || "suspect")}</span>
-                <span class="log-batch">Line ${escapeHtml(String((issue.position ?? 0) + 1))}</span>
+                <a class="log-batch log-cue-link" href="${escapeHtml(reviewWorkspaceUrl(job.id, null, Number(issue.position) + 1))}">Line ${escapeHtml(String((issue.position ?? 0) + 1))}</a>
                 ${hasBatchIndex(issue.batch_index) ? `<span class="log-time">Batch ${escapeHtml(String(issue.batch_index))}</span>` : ""}
               </div>
               <div class="issue-copy"><strong>Source:</strong> ${escapeHtml(issue.source_text || "")}</div>
@@ -3385,6 +3822,7 @@ function renderLogDialog(job, options = {}) {
       ` : `<p class="job-meta">No flagged subtitle lines yet.</p>`}
     </section>
   `;
+  updateLogEventList(job);
   if (preserveScroll && !wasNearTop) {
     const heightDelta = logDialogBody.scrollHeight - previousScrollHeight;
     logDialogBody.scrollTop = Math.max(0, previousScrollTop + heightDelta);
@@ -3471,6 +3909,7 @@ function renderSnapshotDialog(job, batchIndex) {
   if (!snapshot) {
     snapshotDialogBody.innerHTML = `<p class="job-meta">No saved batch snapshot found for this batch.</p>`;
     if (saveSnapshotBtn) saveSnapshotBtn.disabled = true;
+    if (generateSnapshotBtn) generateSnapshotBtn.disabled = true;
     return;
   }
 
@@ -3497,7 +3936,10 @@ function renderSnapshotDialog(job, batchIndex) {
     })}
   `;
   window.ContextEditorSections?.enhance(snapshotDialogBody, "snapshot");
-  if (saveSnapshotBtn) saveSnapshotBtn.disabled = saveSnapshotBtn.getAttribute("aria-busy") === "true";
+  const busy = saveSnapshotBtn?.matches('[aria-busy="true"]') || generateSnapshotBtn?.matches('[aria-busy="true"]');
+  window.ContextEditorSections?.setBusy(snapshotDialogBody, busy);
+  if (saveSnapshotBtn) saveSnapshotBtn.disabled = busy;
+  if (generateSnapshotBtn) generateSnapshotBtn.disabled = busy;
   updateContextDraftState("snapshot", snapshotDialogBody);
 }
 
@@ -3516,6 +3958,7 @@ function renderMainContextDialog(job, context) {
   contextDialogBody.innerHTML = renderContextEditor("main", currentDraft, { targetLanguageTips: currentLanguageTips });
   window.ContextEditorSections?.enhance(contextDialogBody, "main");
   renderLanguageTipsHistoryMenu(LANGUAGE_TIPS_TARGET_MAIN, contextDialogBody);
+  window.ContextEditorSections?.setBusy(contextDialogBody, saveContextBtn?.matches('[aria-busy="true"]') || generateContextBtn?.matches('[aria-busy="true"]'));
   updateContextDraftState("main", contextDialogBody);
 }
 
@@ -3726,6 +4169,16 @@ function mergeJobDetail(summary, detail) {
   return merged;
 }
 
+function terminalJobDetailCurrent(cached, summary) {
+  if (!["completed", "failed", "cancelled"].includes(summary.status) || cached.status !== summary.status) return false;
+  if (jobLogCount(cached) !== jobLogCount(summary) || jobIssueCount(cached) !== jobIssueCount(summary)
+      || jobTranslatedCount(cached) !== jobTranslatedCount(summary)) return false;
+  if (!("latest_log" in summary)) return true;
+  const previous = cached.logs?.at(-1);
+  const latest = summary.latest_log;
+  return previous?.timestamp === latest?.timestamp && previous?.message === latest?.message;
+}
+
 async function fetchJobs({ force = false, periodic = false } = {}) {
   if (jobsFetchInFlight && periodic) return;
   const sequence = ++jobsFetchSequence;
@@ -3779,12 +4232,11 @@ async function fetchJobs({ force = false, periodic = false } = {}) {
           reviewJobsById.delete(id);
           return [id, null];
         }
-        const terminal = ["completed", "failed", "cancelled"].includes(summary.status);
-        if (id === openReviewJobId && id !== openLogJobId && id !== editingJobId) {
+        if (id === openReviewJobId && id !== openLogJobId && id !== editingJobId && id !== openSnapshotJobId) {
           return [id, await fetchReviewJob(id, controller.signal)];
         }
         const cached = fullJobsById.get(id);
-        if (cached && (terminal || id === openSnapshotJobId || id === editingJobId)) {
+        if (cached && (id === openSnapshotJobId || id === editingJobId || terminalJobDetailCurrent(cached, summary))) {
           return [id, cached];
         }
         return [id, await fetchFullJob(id, controller.signal)];
@@ -3816,9 +4268,11 @@ async function fetchJobs({ force = false, periodic = false } = {}) {
       const openJob = detailsById.get(editingJobId);
       if (openJob) {
         const activeContextEditor = dialog?.open
-          ? dialog.querySelector("input:focus, textarea:focus, select:focus")
+          ? dialog.querySelector(":focus")
           : null;
-        if (!activeContextEditor) renderMainContextDialog(openJob, openJob.session_context || {});
+        if (!activeContextEditor && !contextDialogBody?.hasAttribute("aria-busy")) {
+          renderMainContextDialog(openJob, openJob.session_context || {});
+        }
         if (!dialog?.open) dialog?.showModal();
       } else if (!jobs.some(job => job.id === editingJobId) && dialog?.open) {
         dialog.close();
@@ -3828,10 +4282,7 @@ async function fetchJobs({ force = false, periodic = false } = {}) {
     if (openLogJobId) {
       const openJob = detailsById.get(openLogJobId);
       if (openJob) {
-        const activeLogControl = logDialog?.open
-          ? logDialog.querySelector("button:focus, input:focus, textarea:focus, select:focus")
-          : null;
-        if (!activeLogControl) renderLogDialog(openJob, { preserveScroll: true });
+        refreshOpenLogDialog(openJob);
         if (!logDialog?.open) logDialog?.showModal();
       } else if (!jobs.some(job => job.id === openLogJobId) && logDialog?.open) {
         logDialog.close();
@@ -3863,9 +4314,11 @@ async function fetchJobs({ force = false, periodic = false } = {}) {
           saveConsoleUiState();
         } else {
           const activeSnapshotEditor = snapshotDialog?.open
-            ? snapshotDialog.querySelector("input:focus, textarea:focus, select:focus")
+            ? snapshotDialog.querySelector(":focus")
             : null;
-          if (!activeSnapshotEditor) renderSnapshotDialog(openJob, openSnapshotBatchIndex);
+          if (!activeSnapshotEditor && !snapshotDialogBody?.hasAttribute("aria-busy")) {
+            renderSnapshotDialog(openJob, openSnapshotBatchIndex);
+          }
           if (!snapshotDialog?.open) snapshotDialog?.showModal();
         }
       } else if (!jobs.some(job => job.id === openSnapshotJobId) && snapshotDialog?.open) {
@@ -3920,18 +4373,18 @@ async function fetchModelList() {
     if (!response.ok) throw new Error(await responseErrorDetail(response, "Could not load models."));
     const data = await response.json();
     if (settingsChanged()) {
-      setModelListStatus("Connection settings changed. Load models again.", false);
+      setModelListStatus("Connection settings changed. Load models again.", false, "pending");
       return;
     }
     if (!data.ok) throw new Error(data.message || "Could not load models.");
     remoteModelOptions = Array.isArray(data.models) ? data.models.filter(Boolean) : [];
+    loadedModelsConnection = { baseUrl: settings.base_url, apiKey: settings.api_key };
     renderModelHistory();
     renderModelSelect();
     setModelListStatus(data.message || (remoteModelOptions.length ? "Models loaded." : "No models available at this endpoint."), true);
   } catch (error) {
-    setModelListStatus(settingsChanged()
-      ? "Connection settings changed. Load models again."
-      : error?.name === "AbortError" ? "Loading models timed out. Check the server and try again."
+    if (settingsChanged()) setModelListStatus("Connection settings changed. Load models again.", false, "pending");
+    else setModelListStatus(error?.name === "AbortError" ? "Loading models timed out. Check the server and try again."
       : error?.message || "Could not load models.", false);
   } finally {
     window.clearTimeout(timeout);
@@ -3952,7 +4405,7 @@ async function createJob(event) {
   if (!file) {
     selectedFile.textContent = "Choose a source .srt before starting.";
     selectedFile.dataset.tone = "error";
-    dropZone?.scrollIntoView({ block: "center", behavior: "smooth" });
+    dropZone?.scrollIntoView({ block: "center", behavior: reducedMotionPreference.matches ? "instant" : "smooth" });
     window.setTimeout(() => fileInput.focus({ preventScroll: true }), 250);
     return;
   }
@@ -3969,7 +4422,11 @@ async function createJob(event) {
     adaptiveVisionInput?.checked || visualSceneContextInput?.checked
   );
   if (visionEnabled && !videoFile && !localVideoPath && !reusableVideoJobId) {
-    alert("Select a source video or turn off the visual features.");
+    const detail = "Choose a source video or turn off the visual features.";
+    setFormReloadStatus("Video required", detail, "warn");
+    const videoCard = form.querySelector(".video-source-card");
+    if (videoCard) videoCard.open = true;
+    localVideoPathInput?.focus();
     return;
   }
   const submitButton = form.querySelector('button[type="submit"]');
@@ -3977,6 +4434,7 @@ async function createJob(event) {
   const submitLabel = submitButton?.querySelector("span");
   const submitDetail = submitButton?.querySelector("small");
   createJobInFlight = true;
+  setupEditRevision += 1;
   if (submitButton) {
     submitButton.disabled = true;
     submitButton.setAttribute("aria-busy", "true");
@@ -4028,12 +4486,14 @@ async function createJob(event) {
     if (!response.ok) {
       const detail = await responseErrorDetail(response, "Could not create job.");
       setFormReloadStatus("Job was not created.", detail, "warn");
-      alert(detail);
+      if (!window.setModernView) alert(detail);
       return;
     }
     const created = await response.json();
     rememberLanguageTip(payload.target_language_tips);
     rememberModel(document.getElementById("model")?.value);
+    videoSelectionRevision += 1;
+    setVideoFileFeedback();
     form.reset();
     reusableVideoSource = null;
     reusableVisualContextSource = null;
@@ -4049,7 +4509,7 @@ async function createJob(event) {
   } catch (error) {
     const detail = error?.message || "Could not create job.";
     setFormReloadStatus("Job was not created.", detail, "warn");
-    alert(detail);
+    if (!window.setModernView) alert(detail);
   } finally {
     createJobInFlight = false;
     if (submitButton) {
@@ -4068,7 +4528,10 @@ async function createReviewJob() {
   const sourceFile = fileInput.files[0];
   const translatedFile = translatedFileInput.files[0];
   if (!sourceFile || !translatedFile) {
-    alert("Select both source and translated .srt files.");
+    const detail = "A review needs both the source and already translated .srt files.";
+    setFormReloadStatus("Choose the files for review", detail, "warn");
+    if (window.setModernView) (sourceFile ? translatedFileInput : fileInput).focus();
+    else alert(detail);
     return;
   }
   const data = new FormData();
@@ -4088,6 +4551,7 @@ async function createReviewJob() {
   }
 
   createJobInFlight = true;
+  setupEditRevision += 1;
   const originalLabel = reviewExistingBtn.textContent;
   reviewExistingBtn.disabled = true;
   reviewExistingBtn.setAttribute("aria-busy", "true");
@@ -4100,7 +4564,7 @@ async function createReviewJob() {
     if (!response.ok) {
       const detail = await responseErrorDetail(response, "Could not create validation review job.");
       setFormReloadStatus("Review was not created.", detail, "warn");
-      alert(detail);
+      if (!window.setModernView) alert(detail);
       return;
     }
     const created = await response.json();
@@ -4112,7 +4576,7 @@ async function createReviewJob() {
   } catch (error) {
     const detail = error?.message || "Could not create validation review job.";
     setFormReloadStatus("Review was not created.", detail, "warn");
-    alert(detail);
+    if (!window.setModernView) alert(detail);
   } finally {
     createJobInFlight = false;
     reviewExistingBtn.disabled = false;
@@ -4129,6 +4593,15 @@ async function testConnection() {
   const originalLabel = testConnectionBtn.textContent;
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 30000);
+  const settingsChanged = () => {
+    const current = collectSettingsPayload();
+    return ["base_url", "model", "api_key"].some(key => current[key] !== payload[key]);
+  };
+  const indicateUpdatedSettings = () => {
+    connectionTestResult.textContent = "Connection settings changed. Test the current settings again.";
+    connectionTestResult.dataset.tone = "pending";
+    connectionTestResult.style.color = "var(--muted)";
+  };
   testConnectionBtn.disabled = true;
   testConnectionBtn.setAttribute("aria-busy", "true");
   testConnectionBtn.textContent = "Testing…";
@@ -4144,17 +4617,18 @@ async function testConnection() {
     });
     if (!response.ok) throw new Error(await responseErrorDetail(response, "Could not test this connection."));
     const data = await response.json();
-    const current = collectSettingsPayload();
-    if (["base_url", "model", "api_key"].some(key => current[key] !== payload[key])) {
-      connectionTestResult.textContent = "Connection settings changed. Test the current settings again.";
-      connectionTestResult.dataset.tone = "pending";
-      connectionTestResult.style.color = "var(--muted)";
+    if (settingsChanged()) {
+      indicateUpdatedSettings();
       return;
     }
     connectionTestResult.textContent = data.message || (data.ok ? "Connection OK" : "Connection failed");
     connectionTestResult.dataset.tone = data.ok ? "success" : "error";
     connectionTestResult.style.color = data.ok ? "var(--ok)" : "var(--danger)";
   } catch (error) {
+    if (settingsChanged()) {
+      indicateUpdatedSettings();
+      return;
+    }
     connectionTestResult.dataset.tone = "error";
     connectionTestResult.textContent = error?.name === "AbortError"
       ? "Connection test timed out. Check the endpoint and try again."
@@ -4199,12 +4673,18 @@ function applyReloadSettings(payload) {
   updateVisionControls();
   rememberModel(values.model);
   saveSettings();
+  if (loadedModelsConnection && availableRemoteModels() !== remoteModelOptions) {
+    setModelListStatus("Load models for the saved endpoint.", true, "pending");
+    connectionTestResult.textContent = "";
+  }
   renderModelHistory();
   renderModelSelect();
   scheduleConsoleUiSave();
 }
 
 function resetJobFormFiles() {
+  videoSelectionRevision += 1;
+  setVideoFileFeedback();
   if (form) form.reset();
   reusableVideoSource = null;
   reusableVisualContextSource = null;
@@ -4215,12 +4695,30 @@ function resetJobFormFiles() {
 }
 
 async function reloadJobIntoForm(jobId) {
-  const response = await fetch(`/api/jobs/${jobId}/reload`);
-  if (!response.ok) {
-    alert(await responseErrorDetail(response, "Could not reload this job into the form."));
+  jobSetupReloadController?.abort();
+  const controller = new AbortController();
+  jobSetupReloadController = controller;
+  const editRevision = setupEditRevision;
+  const timeout = window.setTimeout(() => controller.abort(), 20000);
+  let payload;
+  showConsoleToast("Loading the saved setup…");
+  try {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/reload`, { signal: controller.signal });
+    if (!response.ok) throw new Error(await responseErrorDetail(response, "Could not load the saved setup."));
+    payload = await response.json();
+    if (jobSetupReloadController !== controller) return;
+    if (setupEditRevision !== editRevision) {
+      showConsoleToast("Your new setup edits were kept. Load the saved setup again to replace them.");
+      return;
+    }
+  } catch (error) {
+    if (jobSetupReloadController !== controller) return;
+    showConsoleToast(error?.name === "AbortError" ? "Loading the saved setup timed out." : error?.message || "Could not load the saved setup.", "error");
     return;
+  } finally {
+    window.clearTimeout(timeout);
+    if (jobSetupReloadController === controller) jobSetupReloadController = null;
   }
-  const payload = await response.json();
   const warnings = Array.isArray(payload.warnings) ? [...payload.warnings] : [];
 
   resetJobFormFiles();
@@ -4261,9 +4759,8 @@ async function reloadJobIntoForm(jobId) {
   updateSelectedTranslatedFileLabel();
   updateSelectedVideoFileLabel();
   renderReferenceTrackEmptyState();
-  await refreshInitialCardEstimate();
   setConsoleTab("runtime");
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo({ top: 0, behavior: reducedMotionPreference.matches ? "instant" : "smooth" });
 
   const modeLabel = payload.job_kind === "review" ? "review setup" : "translation setup";
   const visualReuseDetail = reusableVisualContextSource
@@ -4287,17 +4784,21 @@ function handleDroppedFiles(files, targetInput = fileInput) {
     const extension = String(file.name || "").toLowerCase().split(".").pop();
     const isVideo = String(file.type || "").startsWith("video/") || VIDEO_FILE_EXTENSIONS.has(extension);
     if (!isVideo) {
-      alert("Drop a supported video file: MP4, MKV, WebM, MOV, AVI, M4V, or TS.");
+      setVideoFileFeedback("Choose an MP4, MKV, WebM, MOV, AVI, M4V, or TS video.");
       return;
     }
+    setupEditRevision += 1;
     setInputFile(targetInput, file);
     acceptSelectedVideo();
     return;
   }
-  if (!file.name.toLowerCase().endsWith(".srt")) {
-    alert("Only .srt files are supported.");
+  const row = targetInput.closest(".reference-track-row");
+  if (!isSubtitleFile(file)) {
+    if (row) setReferenceFileFeedback("Choose an .srt file for the reference track.");
+    else showConsoleToast("Choose an .srt subtitle file.", "error");
     return;
   }
+  setupEditRevision += 1;
   setInputFile(targetInput, file);
   if (targetInput === translatedFileInput) {
     updateSelectedTranslatedFileLabel();
@@ -4307,8 +4808,8 @@ function handleDroppedFiles(files, targetInput = fileInput) {
     acceptSelectedSourceFile();
     return;
   }
-  const row = targetInput.closest(".reference-track-row");
   if (row) {
+    setReferenceFileFeedback();
     updateReferenceTrackLabel(row);
   }
 }
@@ -4367,6 +4868,11 @@ function bindReferenceTrackCard(zone) {
 }
 
 async function performAction(action, jobId, filter = "all", trigger = null) {
+  const menu = trigger?.closest?.(".job-more-actions[open]");
+  if (menu) {
+    menu.querySelector("summary")?.focus({ preventScroll: true });
+    closeJobActionMenus();
+  }
   openModernJobMenuId = "";
   openModernInspectorMenu = "";
   if (action === "open-workspace") {
@@ -4380,6 +4886,16 @@ async function performAction(action, jobId, filter = "all", trigger = null) {
   }
 
   const job = jobsById.get(jobId) || currentJobs.find(item => item.id === jobId) || null;
+  if (action === "pin") {
+    if (!job) return;
+    const opener = trigger?.closest(".job-more-actions")?.querySelector("summary");
+    const focus = opener?.dataset.modernRowMenu
+      ? { type: "row-menu", id: jobId }
+      : { type: "inspector-menu", id: opener?.dataset.modernInspectorMenu || "head" };
+    toggleJobPin(jobId);
+    restoreJobsFocus(focus);
+    return;
+  }
   if (action === "delete-job") {
     const confirmed = await requestConfirmation({
       title: "Delete this job?",
@@ -4461,6 +4977,7 @@ async function performAction(action, jobId, filter = "all", trigger = null) {
     let response;
     if (action === "resume" || action === "resume-defaults") {
       const adoptDefaults = action === "resume-defaults" || !document.body.classList.contains("modern-ui");
+      if (adoptDefaults) await runtimeDefaultsReady;
       response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/resume`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -4562,12 +5079,14 @@ window.refreshJobDetails = async function (jobId) {
 };
 
 async function saveSnapshotContext() {
-  if (!openSnapshotJobId || openSnapshotBatchIndex === null) return;
+  if (!openSnapshotJobId || openSnapshotBatchIndex === null || saveSnapshotBtn.disabled || generateSnapshotBtn.disabled) return;
   const jobId = openSnapshotJobId;
   const batchIndex = openSnapshotBatchIndex;
   const payload = normalizeContextInput(readContextEditor("snapshot", snapshotDialogBody));
   saveSnapshotBtn.disabled = true;
+  generateSnapshotBtn.disabled = true;
   saveSnapshotBtn.setAttribute("aria-busy", "true");
+  window.ContextEditorSections?.setBusy(snapshotDialogBody, true);
   try {
     const response = await fetch(`/api/jobs/${jobId}/batch-context/${batchIndex}`, {
       method: "PATCH",
@@ -4586,17 +5105,21 @@ async function saveSnapshotContext() {
     showConsoleToast(error?.message || "Could not update batch card.", "error");
   } finally {
     saveSnapshotBtn.disabled = false;
+    generateSnapshotBtn.disabled = false;
     saveSnapshotBtn.removeAttribute("aria-busy");
+    window.ContextEditorSections?.setBusy(snapshotDialogBody, false);
   }
 }
 
 async function generateSnapshotContext() {
-  if (!openSnapshotJobId || openSnapshotBatchIndex === null) return;
+  if (!openSnapshotJobId || openSnapshotBatchIndex === null || saveSnapshotBtn.disabled || generateSnapshotBtn.disabled) return;
   const jobId = openSnapshotJobId;
   const batchIndex = openSnapshotBatchIndex;
   generateSnapshotBtn.disabled = true;
+  saveSnapshotBtn.disabled = true;
   generateSnapshotBtn.setAttribute("aria-busy", "true");
   generateSnapshotBtn.textContent = "Generating...";
+  window.ContextEditorSections?.setBusy(snapshotDialogBody, true);
   try {
     const response = await fetch(`/api/jobs/${jobId}/batch-context/${batchIndex}/generate`, {
       method: "POST",
@@ -4613,8 +5136,10 @@ async function generateSnapshotContext() {
     showConsoleToast(error?.message || "Could not generate batch card.", "error");
   } finally {
     generateSnapshotBtn.disabled = false;
+    saveSnapshotBtn.disabled = false;
     generateSnapshotBtn.removeAttribute("aria-busy");
     generateSnapshotBtn.textContent = "Generate Card";
+    window.ContextEditorSections?.setBusy(snapshotDialogBody, false);
   }
 }
 
@@ -4649,13 +5174,40 @@ async function clearFinishedJobs() {
   }
 }
 
+async function openConsoleBatchCard(batchIndex) {
+  const jobId = openReviewJobId;
+  if (!jobId || !Number.isInteger(batchIndex) || batchIndex <= 0) return;
+  consoleBatchCardController?.abort();
+  const controller = new AbortController();
+  consoleBatchCardController = controller;
+  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    const job = await fetchFullJob(jobId, controller.signal);
+    if (consoleBatchCardController !== controller || openReviewJobId !== jobId || !reviewDialog?.open) return;
+    if (!deriveBatchInfo(job, batchIndex)) throw new Error("This Batch Card is unavailable.");
+    openSnapshotJobId = jobId;
+    openSnapshotBatchIndex = batchIndex;
+    renderSnapshotDialog(job, batchIndex);
+    if (!snapshotDialog.open) snapshotDialog.showModal();
+    scheduleConsoleUiSave();
+  } catch (error) {
+    if (consoleBatchCardController !== controller) return;
+    showConsoleToast(error?.name === "AbortError" ? "Loading this Batch Card timed out." : error?.message || "Could not load this Batch Card.", "error");
+  } finally {
+    window.clearTimeout(timeout);
+    if (consoleBatchCardController === controller) consoleBatchCardController = null;
+  }
+}
+
 async function saveEditedContext() {
-  if (!editingJobId) return;
+  if (!editingJobId || saveContextBtn.disabled || generateContextBtn.disabled) return;
   const jobId = editingJobId;
   const payload = normalizeContextInput(readContextEditor("main", contextDialogBody));
   const targetLanguageTips = readContextLanguageTips("main", contextDialogBody);
   saveContextBtn.disabled = true;
+  generateContextBtn.disabled = true;
   saveContextBtn.setAttribute("aria-busy", "true");
+  window.ContextEditorSections?.setBusy(contextDialogBody, true);
   try {
     const response = await fetch(`/api/jobs/${jobId}/context`, {
       method: "PATCH",
@@ -4678,16 +5230,21 @@ async function saveEditedContext() {
     showConsoleToast(error?.message || "Could not update context.", "error");
   } finally {
     saveContextBtn.disabled = false;
+    generateContextBtn.disabled = false;
     saveContextBtn.removeAttribute("aria-busy");
+    window.ContextEditorSections?.setBusy(contextDialogBody, false);
   }
 }
 
 async function generateMainContext() {
-  if (!editingJobId) return;
+  if (!editingJobId || saveContextBtn.disabled || generateContextBtn.disabled) return;
   const jobId = editingJobId;
+  const job = fullJobsById.get(jobId) || jobsById.get(jobId);
   generateContextBtn.disabled = true;
+  saveContextBtn.disabled = true;
   generateContextBtn.setAttribute("aria-busy", "true");
   generateContextBtn.textContent = "Generating...";
+  window.ContextEditorSections?.setBusy(contextDialogBody, true);
   try {
     const response = await fetch(`/api/jobs/${jobId}/context/generate`, {
       method: "POST",
@@ -4695,22 +5252,39 @@ async function generateMainContext() {
     if (!response.ok) throw new Error(await responseErrorDetail(response, "Could not generate context card."));
     const data = await response.json();
     contextEditorDrafts.set(scopeDraftKey("main", jobId), normalizeContextInput(data.session_context));
-    const jobResponse = await fetch(`/api/jobs/${jobId}`);
-    if (!jobResponse.ok) throw new Error(await responseErrorDetail(jobResponse, "The card was generated, but the job could not be refreshed."));
-    const job = await jobResponse.json();
-    if (editingJobId === jobId) renderMainContextDialog(job, data.session_context);
+    if (job && editingJobId === jobId) renderMainContextDialog(job, data.session_context);
     showConsoleToast("Context card generated. Review it before saving.", "success");
   } catch (error) {
     showConsoleToast(error?.message || "Could not generate context card.", "error");
   } finally {
     generateContextBtn.disabled = false;
+    saveContextBtn.disabled = false;
     generateContextBtn.removeAttribute("aria-busy");
     generateContextBtn.textContent = "Generate Card";
+    window.ContextEditorSections?.setBusy(contextDialogBody, false);
   }
 }
 
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".job-more-actions")) closeJobActionMenus();
+  const discardContext = event.target.closest("[data-discard-context]");
+  if (discardContext) {
+    const scope = discardContext.dataset.discardContext;
+    const id = scope === "main" ? editingJobId : openSnapshotJobId;
+    const job = fullJobsById.get(id) || jobsById.get(id);
+    if (!job || discardContext.disabled) return;
+    if (scope === "main") {
+      contextEditorDrafts.delete(scopeDraftKey("main", id));
+      contextLanguageTipsDrafts.delete(id);
+      renderMainContextDialog(job, job.session_context);
+    } else {
+      contextEditorDrafts.delete(snapshotDraftKey(id, openSnapshotBatchIndex));
+      renderSnapshotDialog(job, openSnapshotBatchIndex);
+    }
+    const editor = scope === "main" ? contextDialogBody : snapshotDialogBody;
+    (editor.querySelector("[data-context-editor-tab][aria-selected='true']") || editor.querySelector("textarea"))?.focus();
+    return;
+  }
   const tipsToggle = event.target.closest("[data-tips-history-toggle]");
   if (tipsToggle) {
     toggleLanguageTipsMenu(tipsToggle.dataset.tipsHistoryToggle || "");
@@ -4762,8 +5336,25 @@ document.addEventListener("click", (event) => {
   }
   const libraryRow = event.target.closest(".modern-job-row[data-job-id]");
   if (libraryRow && !event.target.closest("[data-action], .modern-job-row-menu")) {
-    selectedJobsLibraryId = libraryRow.dataset.jobId || "";
+    openJobsLibraryRow(libraryRow.dataset.jobId);
+    return;
+  }
+  if (event.target.closest("[data-close-mobile-job]")) {
+    closeMobileJobDetails({ restoreFocus: true });
+    return;
+  }
+  const jobsPage = event.target.closest("[data-jobs-page]:not(:disabled)");
+  if (jobsPage) {
+    moveSavedJobsPage(Number(jobsPage.dataset.jobsPage));
+    return;
+  }
+  if (event.target.closest("[data-clear-jobs-filters]")) {
+    currentJobsFilter = "all";
+    currentJobsSearch = "";
+    if (jobsSearchEl) jobsSearchEl.value = "";
     renderJobs(currentJobs);
+    scheduleConsoleUiSave();
+    jobsSearchEl?.focus();
     return;
   }
   const historySummary = event.target.closest(".context-history-summary");
@@ -4849,18 +5440,7 @@ document.addEventListener("click", (event) => {
   }
   const reviewSnapshot = event.target.closest("[data-review-snapshot]");
   if (reviewSnapshot) {
-    if (!openReviewJobId) return;
-    const batchIndex = Number(reviewSnapshot.dataset.reviewSnapshot);
-    if (!Number.isFinite(batchIndex)) return;
-    openSnapshotJobId = openReviewJobId;
-    openSnapshotBatchIndex = batchIndex;
-    scheduleConsoleUiSave();
-    void fetch(`/api/jobs/${openReviewJobId}?view=review`)
-      .then(response => response.json())
-      .then(job => {
-        renderSnapshotDialog(job, batchIndex);
-        snapshotDialog.showModal();
-      });
+    void openConsoleBatchCard(Number(reviewSnapshot.dataset.reviewSnapshot));
     return;
   }
   const reviewFilter = event.target.closest("[data-review-filter]");
@@ -4875,15 +5455,41 @@ document.addEventListener("click", (event) => {
   }
   const logTab = event.target.closest("[data-log-tab]");
   if (logTab && openLogJobId) {
-    const tab = logTab.dataset.logTab || "events";
-    logDialogTabs.set(openLogJobId, tab);
-    scheduleConsoleUiSave();
-    void fetch(`/api/jobs/${openLogJobId}`)
-      .then(response => response.json())
-      .then(job => {
-        renderLogDialog(job);
-        logDialogBody.querySelector(`[data-log-tab="${CSS.escape(tab)}"]`)?.focus({ preventScroll: true });
-      });
+    setLogTab(logTab.dataset.logTab);
+    return;
+  }
+  if (event.target.closest("[data-log-newest]")) {
+    logDialogBody.scrollTop = 0;
+    return;
+  }
+  if (event.target.closest("[data-log-copy-events]") && displayedLogJob) {
+    const jobId = displayedLogJob.id;
+    const filter = logEventFilters.get(jobId);
+    const entries = filteredLogEvents(displayedLogJob);
+    const text = entries.map(entry => {
+      const batch = hasBatchIndex(entry.batch_index) ? ` · Batch ${entry.batch_index}` : "";
+      return `[${formatTimestamp(entry.timestamp)}] ${entry.level || "info"}${batch} · ${entry.message || ""}`;
+    }).join("\n");
+    void (async () => {
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (_) { /* The text is still available for manual copying. */ }
+      if (openLogJobId !== jobId || logEventFilters.get(jobId) !== filter) return;
+      const feedback = logDialogBody.querySelector("[data-log-copy-feedback]");
+      const fallback = logDialogBody.querySelector("#log-copy-value");
+      if (feedback) feedback.textContent = copied
+        ? `Copied ${entries.length} ${entries.length === 1 ? "event" : "events"}.`
+        : "Use your browser’s Copy command to copy the selected events.";
+      if (fallback) {
+        fallback.hidden = copied;
+        if (copied) return;
+        fallback.value = text;
+        fallback.focus();
+        fallback.select();
+      }
+    })();
     return;
   }
   const detailTrigger = event.target.closest("[data-detail-trigger]");
@@ -4941,8 +5547,14 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   const referenceFileInput = event.target.closest("[data-reference-file]");
   if (referenceFileInput) {
+    setReferenceFileFeedback();
     updateReferenceTrackLabel(referenceFileInput.closest(".reference-track-row"));
   }
+});
+
+referenceTracksEl?.addEventListener("input", (event) => {
+  const languageField = event.target.closest("[data-reference-language]");
+  if (languageField) validateReferenceTrack(languageField.closest(".reference-track-row"));
 });
 
 document.addEventListener("toggle", (event) => {
@@ -4958,6 +5570,7 @@ document.addEventListener("toggle", (event) => {
 });
 
 form.addEventListener("submit", createJob);
+form.addEventListener("input", () => { setupEditRevision += 1; });
 apiKeyVisibilityBtn?.addEventListener("click", () => {
   if (!apiKeyInput) return;
   const show = apiKeyInput.type === "password";
@@ -4978,16 +5591,60 @@ jobsSearchEl?.addEventListener("input", () => {
   renderJobs(currentJobs);
   scheduleConsoleUiSave();
 });
+jobsSearchClearBtn?.addEventListener("click", () => {
+  jobsSearchEl.value = "";
+  jobsSearchEl.dispatchEvent(new Event("input"));
+  jobsSearchEl.focus();
+});
+jobsSearchEl?.addEventListener("keydown", event => {
+  if (event.key === "Escape" && jobsSearchEl.value) {
+    event.preventDefault();
+    jobsSearchClearBtn?.click();
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    jobsEl.querySelector(".modern-job-row")?.focus();
+  }
+});
 jobsSortEl?.addEventListener("change", () => {
   currentJobsSort = jobsSortEl.value || "recent";
+  saveConsoleUiState();
   renderJobs(currentJobs);
 });
 jobsEl?.addEventListener("keydown", event => {
   const row = event.target.closest(".modern-job-row[data-job-id]");
-  if (!row || event.target !== row || !["Enter", " "].includes(event.key)) return;
-  event.preventDefault();
-  selectedJobsLibraryId = row.dataset.jobId || "";
+  if (!row || event.target !== row || event.isComposing) return;
+  if (["Enter", " "].includes(event.key)) {
+    event.preventDefault();
+    openJobsLibraryRow(row.dataset.jobId);
+  } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+    event.preventDefault();
+    const current = libraryJobsInOrder.findIndex(job => job.id === row.dataset.jobId);
+    const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? libraryJobsInOrder.length - 1
+      : current + (event.key === "ArrowUp" ? -1 : 1);
+    const next = libraryJobsInOrder[nextIndex];
+    if (!next) return;
+    const selector = `.modern-job-row[data-job-id="${CSS.escape(next.id)}"]`;
+    let nextRow = jobsEl.querySelector(selector);
+    if (!nextRow) {
+      selectedJobsLibraryId = next.id;
+      renderJobs(currentJobs);
+      scheduleConsoleUiSave();
+      nextRow = jobsEl.querySelector(selector);
+    }
+    nextRow?.focus();
+  }
+});
+jobsEl?.addEventListener("change", event => {
+  if (event.target.id !== "jobs-page-size") return;
+  const size = Number(event.target.value);
+  if (!JOBS_PAGE_SIZES.includes(size)) return;
+  jobsPageSize = size;
   renderJobs(currentJobs);
+  scheduleConsoleUiSave();
+});
+mobileJobsLayout.addEventListener("change", () => {
+  if (!mobileJobsLayout.matches) closeMobileJobDetails();
 });
 for (const button of jobsFilterButtons) {
   button.addEventListener("click", () => {
@@ -5016,16 +5673,22 @@ generateContextBtn?.addEventListener("click", () => void generateMainContext());
 saveSnapshotBtn?.addEventListener("click", () => void saveSnapshotContext());
 generateSnapshotBtn?.addEventListener("click", () => void generateSnapshotContext());
 testConnectionBtn.addEventListener("click", () => void testConnection());
-addReferenceTrackBtn?.addEventListener("click", () => addReferenceTrackRow());
+addReferenceTrackBtn?.addEventListener("click", () => {
+  setupEditRevision += 1;
+  addReferenceTrackRow()?.querySelector("[data-reference-language]")?.focus();
+});
 resetPromptLabBtn?.addEventListener("click", () => resetPromptLabDefaults());
 for (const button of consoleTabButtons) {
   button.addEventListener("click", () => setConsoleTab(button.dataset.consoleTab || "runtime"));
 }
 logDialog?.addEventListener("close", () => {
   openLogJobId = null;
+  displayedLogJob = null;
   scheduleConsoleUiSave();
 });
 reviewDialog?.addEventListener("close", () => {
+  consoleBatchCardController?.abort();
+  consoleBatchCardController = null;
   const closedReviewJobId = openReviewJobId;
   const preservedDraft = Boolean(closedReviewJobId && (
     [...reviewDrafts.keys()].some(key => key.startsWith(`${closedReviewJobId}:`))
@@ -5053,7 +5716,34 @@ logDialogBody?.addEventListener("scroll", () => {
     scrollTop: logDialogBody.scrollTop,
     scrollHeight: logDialogBody.scrollHeight,
   });
+  const newest = logDialogBody.querySelector("[data-log-newest]");
+  const label = logDialogBody.scrollTop <= 24 ? "At newest" : "Jump to newest";
+  if (newest && newest.textContent !== label) newest.textContent = label;
 }, { passive: true });
+function changeLogEventFilter() {
+  if (!displayedLogJob) return;
+  logEventFilters.set(displayedLogJob.id, {
+    query: logDialogBody.querySelector("#log-event-search")?.value || "",
+    level: logDialogBody.querySelector("#log-event-level")?.value || "",
+    batch: logDialogBody.querySelector("#log-event-batch")?.value || "",
+  });
+  const feedback = logDialogBody.querySelector("[data-log-copy-feedback]");
+  const fallback = logDialogBody.querySelector("#log-copy-value");
+  if (feedback) feedback.textContent = "";
+  if (fallback) fallback.hidden = true;
+  updateLogEventList(displayedLogJob);
+}
+logDialogBody?.addEventListener("input", event => {
+  if (event.target.id === "log-event-search") changeLogEventFilter();
+});
+logDialogBody?.addEventListener("change", event => {
+  if (["log-event-level", "log-event-batch"].includes(event.target.id)) changeLogEventFilter();
+});
+logDialogBody?.addEventListener("focusout", event => {
+  if (event.target.id === "log-event-batch" && displayedLogJob) {
+    requestAnimationFrame(() => { if (displayedLogJob) updateLogBatchOptions(displayedLogJob); });
+  }
+});
 logDialogBody?.addEventListener("keydown", (event) => {
   const current = event.target instanceof Element ? event.target.closest('[role="tab"][data-log-tab]') : null;
   if (!current || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -5154,6 +5844,29 @@ for (const dismissibleDialog of [dialog, detailDialog, visionEvidenceDialog, log
 fileInput.addEventListener("change", acceptSelectedSourceFile);
 translatedFileInput.addEventListener("change", updateSelectedTranslatedFileLabel);
 videoFileInput?.addEventListener("change", acceptSelectedVideo);
+for (const [buttonId, input] of [
+  ["clear-source-subtitle", fileInput],
+  ["clear-translated-subtitle", translatedFileInput],
+  ["clear-uploaded-video", videoFileInput],
+]) {
+  document.getElementById(buttonId)?.addEventListener("click", () => {
+    if (!input) return;
+    setupEditRevision += 1;
+    input.value = "";
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    input.focus();
+  });
+}
+document.getElementById("swap-languages")?.addEventListener("click", () => {
+  setupEditRevision += 1;
+  const source = document.getElementById("source_language");
+  const target = document.getElementById("target_language");
+  [source.value, target.value] = [target.value, source.value];
+  saveSettings();
+  const hasTips = document.getElementById("target_language_tips")?.value.trim();
+  const detail = hasTips ? "Check the target language tips for the new direction." : "";
+  showConsoleToast(`Languages swapped: ${source.value} → ${target.value}.${detail ? ` ${detail}` : ""}`);
+});
 localVideoPathInput?.addEventListener("input", acceptLocalVideoPath);
 pickLocalVideoBtn?.addEventListener("click", () => void pickLocalVideo());
 dropLocalVideoBtn?.addEventListener("click", () => void dropLocalVideo());
@@ -5161,16 +5874,44 @@ clearLocalVideoBtn?.addEventListener("click", clearLocalVideo);
 visionEvidencePrev?.addEventListener("click", () => navigateVisionEvidence(-1));
 visionEvidenceNext?.addEventListener("click", () => navigateVisionEvidence(1));
 visionEvidenceDialog?.addEventListener("close", () => {
+  visionEvidenceRequest += 1;
   openVisionEvidenceJobId = null;
   openVisionEvidenceFrameId = null;
 });
 document.addEventListener("keydown", (event) => {
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    const save = snapshotDialog?.open ? saveSnapshotBtn : dialog?.open ? saveContextBtn : null;
+    if (save) {
+      event.preventDefault();
+      save.click();
+      return;
+    }
+  }
   if (event.key === "Escape" && document.querySelector(".job-more-actions[open]") && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     const menu = event.target.closest(".job-more-actions[open]") || document.querySelector(".job-more-actions[open]");
     const trigger = menu.querySelector("summary");
     closeJobActionMenus();
     trigger?.focus({ preventScroll: true });
+    return;
+  }
+  if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+      && ["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    const menu = event.target.closest?.(".job-more-actions[open]");
+    const actions = menu ? [...menu.querySelectorAll(":scope > div :is(button:not(:disabled), a[href])")] : [];
+    if (actions.length) {
+      event.preventDefault();
+      const current = actions.indexOf(document.activeElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? actions.length - 1
+        : event.key === "ArrowDown" ? (current + 1) % actions.length
+          : current <= 0 ? actions.length - 1 : current - 1;
+      actions[next].focus();
+      return;
+    }
+  }
+  if (event.key === "Escape" && mobileJobsDetailId && document.body.dataset.modernView === "jobs" && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    closeMobileJobDetails({ restoreFocus: true });
     return;
   }
   if (visionEvidenceDialog?.open && event.key === "ArrowLeft") {
@@ -5191,6 +5932,7 @@ document.addEventListener("keydown", (event) => {
   ) {
     event.preventDefault();
     if (document.body.classList.contains("modern-ui") && document.body.dataset.modernView !== "jobs") window.setModernView?.("jobs");
+    closeMobileJobDetails();
     jobsSearchEl?.focus();
   }
 });
@@ -5207,17 +5949,21 @@ function closeJobActionMenus() {
 
 function positionJobActionMenus() {
   if (!document.body.classList.contains("modern-ui")) return;
+  const sidebar = document.querySelector(".modern-sidebar");
+  const hasBottomBar = sidebar && getComputedStyle(sidebar).position === "fixed";
+  const viewportBottom = hasBottomBar ? Math.min(innerHeight, sidebar.getBoundingClientRect().top) : innerHeight;
   for (const details of document.querySelectorAll(".job-more-actions[open]")) {
     const trigger = details.querySelector("summary");
     const menu = details.querySelector(":scope > div");
     if (!trigger || !menu) continue;
     const anchor = trigger.getBoundingClientRect();
-    if (anchor.bottom < 0 || anchor.top > innerHeight) {
+    if (anchor.bottom < 0 || anchor.top > viewportBottom) {
       closeJobActionMenus();
       break;
     }
     menu.style.position = "fixed";
     menu.style.bottom = "auto";
+    menu.style.maxHeight = `${Math.max(48, Math.min(430, viewportBottom - 16, innerHeight * 0.7))}px`;
     const bounds = menu.getBoundingClientRect();
     const availableWidth = document.documentElement.clientWidth;
     const desiredLeft = details.classList.contains("modern-inspector-actions-menu") ? anchor.left : anchor.right - bounds.width;
@@ -5225,7 +5971,7 @@ function positionJobActionMenus() {
     menu.style.right = "auto";
     const below = anchor.bottom + 6;
     const above = anchor.top - bounds.height - 6;
-    menu.style.top = `${Math.max(8, Math.min(below + bounds.height <= innerHeight - 8 ? below : above, innerHeight - bounds.height - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(below + bounds.height <= viewportBottom - 8 ? below : above, viewportBottom - bounds.height - 8))}px`;
   }
 }
 let jobMenuPositionFrame = null;
@@ -5249,9 +5995,24 @@ visualSceneContextInput?.addEventListener("change", () => {
 initialCardStrategyInput?.addEventListener("change", () => void refreshInitialCardEstimate());
 initialCardMaxCharsInput?.addEventListener("input", () => void refreshInitialCardEstimate());
 modelInput.addEventListener("change", () => rememberModel(modelInput.value));
+modelInput.addEventListener("input", () => {
+  if (!testConnectionBtn.disabled) connectionTestResult.textContent = "";
+});
+for (const input of [baseUrlInput, apiKeyInput]) {
+  input?.addEventListener("input", () => {
+    if (remoteModelOptions.length) {
+      remoteModelOptions = [];
+      renderModelSelect();
+      renderModelHistory();
+    }
+    setModelListStatus("Load models for the updated endpoint.", true, "pending");
+    if (!testConnectionBtn.disabled) connectionTestResult.textContent = "";
+  });
+}
 modelSelect.addEventListener("change", () => {
   if (!modelSelect.value) return;
   modelInput.value = modelSelect.value;
+  if (!testConnectionBtn.disabled) connectionTestResult.textContent = "";
   rememberModel(modelSelect.value);
   renderModelHistory();
   renderModelSelect();
@@ -5300,10 +6061,9 @@ document.addEventListener("toggle", (event) => {
 
 async function initializeApp() {
   organizeConsoleWorkflowLayout();
-  await fetchRuntimeDefaults();
   loadSettings();
-  applyRuntimeDefaults();
   restoreConsoleUiState();
+  runtimeDefaultsReady = fetchRuntimeDefaults().then(() => applyRuntimeDefaults());
   renderModelHistory();
   renderModelSelect();
   renderLanguageTipsHistoryMenu(LANGUAGE_TIPS_TARGET_SETUP, document);

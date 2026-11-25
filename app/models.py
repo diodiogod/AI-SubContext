@@ -313,7 +313,7 @@ class ModelListResponse(BaseModel):
     message: str
 
 
-class RuntimeDefaultsResponse(BaseModel):
+class PromptSettingsSnapshot(BaseModel):
     max_completion_tokens: int
     request_timeout_seconds: int
     prompt_translation_system: str
@@ -322,6 +322,9 @@ class RuntimeDefaultsResponse(BaseModel):
     prompt_full_context_refresh_system: str
     prompt_batch_context_refresh_system: str
     prompt_line_revision_system: str
+
+
+class RuntimeDefaultsResponse(PromptSettingsSnapshot):
     legacy_prompt_fingerprints: dict[str, list[str]] = Field(default_factory=dict)
 
 
