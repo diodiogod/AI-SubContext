@@ -17,6 +17,7 @@ You can also provide an explicit semantic version instead of `patch`, `minor`, o
 - The script reads the current version automatically from `app/version.py`.
 - The version-bump commit description and changelog entry must summarize the full set of relevant changes since the previous version bump, not just the most recent commit.
 - The changelog description must be multiline. This is intentional so release notes stay useful.
+- Start the changelog description with a `###` category heading to preserve its authored sections and ordering. Unstructured descriptions are categorized automatically.
 - Commit description explains implementation details for developers.
 - Changelog description explains user-facing impact for release notes.
 - The script updates `app/version.py`, `README.md`, and `CHANGELOG.md`.

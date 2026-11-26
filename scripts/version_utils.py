@@ -154,11 +154,16 @@ class VersionManager:
         return "Added"
 
     def _generate_changelog_entry(self, version: str, description: str) -> str:
-        lines = [line.strip() for line in description.splitlines() if line.strip()]
+        body = "\n".join(description.strip().splitlines())
+        lines = [line.strip() for line in body.splitlines() if line.strip()]
         if len(lines) < 2:
             raise ValueError(
                 "Changelog descriptions must be multiline so release notes stay useful."
             )
+
+        header = f"## [{version}] - {datetime.now():%Y-%m-%d}"
+        if body.startswith("### "):
+            return f"{header}\n\n{body}\n"
 
         sections: Dict[str, List[str]] = {
             "Added": [],
@@ -172,8 +177,7 @@ class VersionManager:
                 continue
             sections[self._categorize_line(cleaned)].append(cleaned)
 
-        today = datetime.now().strftime("%Y-%m-%d")
-        entry_lines = [f"## [{version}] - {today}"]
+        entry_lines = [header]
         for heading in ("Added", "Changed", "Fixed", "Removed"):
             items = sections[heading]
             if not items:
@@ -209,7 +213,7 @@ class VersionManager:
         if insert_index > 0 and lines[insert_index - 1] != "":
             lines.insert(insert_index, "")
             insert_index += 1
-        lines.insert(insert_index, new_entry)
+        lines[insert_index:insert_index] = [new_entry, ""]
         updated_content = "\n".join(lines).rstrip() + "\n"
 
         try:
