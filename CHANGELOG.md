@@ -5,6 +5,25 @@ All notable changes to AI SubContext are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-11-25
+
+### Added
+
+- Browse saved screenshots and observations beside the matching subtitle cue. You can attach a selected frame to a retranslation with an image-capable model.
+
+### Changed
+
+- Improve job setup and saved-job navigation with search, pagination, subtitle upload summaries, and inline reference-track feedback.
+- Add cue-number and timestamp jumps, formatting controls with undo, copy actions, and bulk-edit progress to the Subtitle Workshop.
+- Make Quick review, Job Log, Batch Cards, and the visual evidence viewer fit the screen while keeping their controls in place. Logs can be filtered by batch and severity and copied.
+- Show the prompts saved with each job in Prompt Lab and let users undo template resets.
+
+### Fixed
+
+- Preserve subtitle timing, formatting, and manual edits through validation, retries, and SRT export. Accept UTF-16 and UTF-32 subtitle files with a byte-order mark.
+- Improve pause, resume, stop, and restart recovery. Keep the selected job, its prompts, and in-progress editor drafts available through navigation and browser reloads.
+- Preserve saved subtitle text when marking a finding resolved in Quick review and load the complete saved context when reopening a Batch Card.
+
 ## [0.4.0] - 2026-09-12
 
 ### Added
