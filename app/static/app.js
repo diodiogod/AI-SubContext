@@ -42,10 +42,11 @@ const visionEvidencePosition = document.getElementById("vision-evidence-position
 const visionEvidencePrev = document.getElementById("vision-evidence-prev");
 const visionEvidenceNext = document.getElementById("vision-evidence-next");
 const logDialog = document.getElementById("log-dialog");
-const logDialogTitle = document.getElementById("log-dialog-title");
+const logDialogJob = document.getElementById("log-dialog-job");
 const logDialogBody = document.getElementById("log-dialog-body");
 const reviewDialog = document.getElementById("review-dialog");
-const reviewDialogTitle = document.getElementById("review-dialog-title");
+const reviewDialogJob = document.getElementById("review-dialog-job");
+const reviewDialogWorkspace = document.getElementById("review-dialog-workspace");
 const reviewDialogBody = document.getElementById("review-dialog-body");
 const snapshotDialog = document.getElementById("snapshot-dialog");
 const snapshotDialogTitle = document.getElementById("snapshot-dialog-title");
@@ -107,6 +108,7 @@ let editingJobId = null;
 let openLogJobId = null;
 let openReviewJobId = null;
 let openReviewFilter = "all";
+let displayedReviewJob = null;
 let openSnapshotJobId = null;
 let consoleBatchCardController = null;
 let openSnapshotBatchIndex = null;
@@ -148,8 +150,7 @@ const VIDEO_FILE_EXTENSIONS = new Set(["mp4", "mkv", "webm", "mov", "avi", "m4v"
 const jobsById = new Map();
 const fullJobsById = new Map();
 const reviewJobsById = new Map();
-let openVisionEvidenceJobId = null;
-let openVisionEvidenceFrameId = null;
+let displayedVisionEvidence = null;
 let visionEvidenceRequest = 0;
 let consoleScrollRestorePending = true;
 let consoleScrollSaveFrame = null;
@@ -491,7 +492,7 @@ function formatMediaTime(milliseconds) {
 }
 
 function updateVisionRailFocus(rail) {
-  if (!rail) return;
+  if (!rail?.clientWidth) return;
   const frames = [...rail.querySelectorAll(".vision-frame")];
   if (!frames.length) return;
   const railRect = rail.getBoundingClientRect();
@@ -503,7 +504,7 @@ function updateVisionRailFocus(rail) {
     // change the next focus calculation and make the carousel pulse or jitter.
     const frameCenter = railRect.left + frame.offsetLeft - rail.scrollLeft + (frame.offsetWidth / 2);
     const distance = Math.abs(frameCenter - focusCenter);
-    const focus = Math.max(0, 1 - (distance / focusRange));
+    const focus = Math.max(0, 1 - distance / focusRange);
     const opacity = 0.4 + (0.6 * focus);
     const scale = 0.68 + (0.44 * focus);
     frame.style.setProperty("--frame-opacity", opacity.toFixed(2));
@@ -541,7 +542,7 @@ function scheduleVisionRailFocus(rail) {
 
 function rememberVisionRailScroll(rail) {
   const railKey = rail?.dataset?.visionRailKey;
-  if (!railKey) return;
+  if (!railKey || !rail.clientWidth) return;
   const maxScroll = Math.max(0, rail.scrollWidth - rail.clientWidth);
   const isLive = rail.dataset.visionLive === "true";
   visionRailScrollState.set(railKey, {
@@ -558,6 +559,7 @@ function captureVisionRailScrolls(root = document) {
 
 function refreshVisionRails(root = document) {
   for (const rail of root.querySelectorAll(".vision-rail")) {
+    if (!rail.clientWidth) continue;
     const railKey = rail.dataset.visionRailKey;
     if (railKey) {
       const saved = visionRailScrollState.get(railKey);
@@ -683,6 +685,17 @@ async function openVisionEvidence(jobId, frameId) {
     showConsoleToast("That visual frame is no longer available.", "warning");
     return;
   }
+  const orderedFrames = [...job.visual_frames].sort((a, b) => {
+    const timeDelta = Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0);
+    return timeDelta || Number(a.batch_index || 0) - Number(b.batch_index || 0);
+  });
+  renderVisionEvidenceFrame(job, orderedFrames, orderedFrames.indexOf(frame));
+}
+
+function renderVisionEvidenceFrame(job, orderedFrames, frameIndex) {
+  const frame = orderedFrames[frameIndex];
+  const { id: jobId } = job;
+  const { id: frameId } = frame;
   const details = Array.isArray(frame.details) ? frame.details : [];
   const isSceneFrame = frame.status === "scene"
     || (Array.isArray(frame.categories) && frame.categories.includes("scene_context"))
@@ -691,30 +704,28 @@ async function openVisionEvidence(jobId, frameId) {
     item => Array.isArray(item.frame_ids) && item.frame_ids.includes(frameId)
   );
   const imageUrl = `/api/jobs/${encodeURIComponent(jobId)}/vision/frames/${encodeURIComponent(frameId)}`;
-  const orderedFrames = [...(job.visual_frames || [])].sort((a, b) => {
-    const timeDelta = Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0);
-    return timeDelta || Number(a.batch_index || 0) - Number(b.batch_index || 0);
-  });
-  const frameIndex = orderedFrames.findIndex(item => String(item.id) === String(frameId));
-  openVisionEvidenceJobId = jobId;
-  openVisionEvidenceFrameId = frameId;
+  displayedVisionEvidence = { job, orderedFrames, frameIndex };
   if (visionEvidencePrev) {
-    visionEvidencePrev.disabled = frameIndex <= 0;
+    visionEvidencePrev.setAttribute("aria-disabled", String(frameIndex <= 0));
     visionEvidencePrev.title = frameIndex <= 0 ? "This is the first visual frame." : "Open the previous visual frame.";
   }
   if (visionEvidenceNext) {
-    visionEvidenceNext.disabled = frameIndex < 0 || frameIndex >= orderedFrames.length - 1;
+    visionEvidenceNext.setAttribute("aria-disabled", String(frameIndex < 0 || frameIndex >= orderedFrames.length - 1));
     visionEvidenceNext.title = frameIndex >= orderedFrames.length - 1
       ? "This is the latest visual frame."
       : "Open the next visual frame.";
   }
-  visionEvidenceDialogTitle.textContent = `${sceneGuide ? `Scene ${sceneGuide.scene_index || "?"}` : `Batch ${frame.batch_index || "?"}`} · ${formatMediaTime(frame.timestamp_ms)}`;
+  const title = `${isSceneFrame ? `Scene ${sceneGuide?.scene_index || frame.batch_index || "?"}` : `Batch ${frame.batch_index || "?"}`} · ${formatMediaTime(frame.timestamp_ms)}`;
+  visionEvidenceDialogTitle.textContent = title;
+  visionEvidenceDialogTitle.title = title;
   if (visionEvidencePosition) visionEvidencePosition.textContent = `Frame ${frameIndex + 1} of ${orderedFrames.length}`;
   visionEvidenceDialogBody.innerHTML = `
     <div class="vision-evidence-layout">
       <figure class="vision-evidence-image">
-        <img alt="Visual evidence at ${escapeHtml(formatMediaTime(frame.timestamp_ms))}" hidden />
-        <p class="vision-image-status job-meta" role="status" tabindex="-1">Loading frame…</p>
+        <div class="vision-image-stage">
+          <img alt="Visual evidence at ${escapeHtml(formatMediaTime(frame.timestamp_ms))}" hidden />
+          <p class="vision-image-status job-meta" role="status" tabindex="-1">Loading frame…</p>
+        </div>
         <div class="vision-image-actions">
           <button type="button" class="small ghost" data-vision-image-retry hidden>Retry image</button>
           <a class="small ghost link-button" data-vision-image-open href="${imageUrl}" target="_blank" rel="noopener"
@@ -725,7 +736,7 @@ async function openVisionEvidence(jobId, frameId) {
           <span>${escapeHtml(frame.status || "used")}</span>
         </figcaption>
       </figure>
-      <section class="vision-evidence-copy">
+      <section class="vision-evidence-copy" aria-label="Frame notes" tabindex="0">
         <div class="job-facts">
           <span class="job-fact">Batch ${escapeHtml(String(frame.batch_index || "?"))}</span>
           <span class="job-fact">Time ${escapeHtml(formatMediaTime(frame.timestamp_ms))}</span>
@@ -847,15 +858,10 @@ async function openVisionEvidence(jobId, frameId) {
 }
 
 function navigateVisionEvidence(offset) {
-  const job = fullJobsById.get(openVisionEvidenceJobId) || jobsById.get(openVisionEvidenceJobId);
-  if (!job || !openVisionEvidenceFrameId) return;
-  const orderedFrames = [...(job.visual_frames || [])].sort((a, b) => {
-    const timeDelta = Number(a.timestamp_ms || 0) - Number(b.timestamp_ms || 0);
-    return timeDelta || Number(a.batch_index || 0) - Number(b.batch_index || 0);
-  });
-  const currentIndex = orderedFrames.findIndex(item => String(item.id) === String(openVisionEvidenceFrameId));
-  const target = orderedFrames[currentIndex + offset];
-  if (target) void openVisionEvidence(job.id, target.id);
+  if (!visionEvidenceDialog?.open || !displayedVisionEvidence) return;
+  const { job, orderedFrames, frameIndex } = displayedVisionEvidence;
+  const target = frameIndex + offset;
+  if (orderedFrames[target]) renderVisionEvidenceFrame(job, orderedFrames, target);
 }
 
 function addModelCallDuration(job, seconds) {
@@ -2762,7 +2768,7 @@ function renderContext(job) {
         <details class="job-more-actions" data-job-more="${escapeHtml(job.id)}" ${expandedJobMoreActions.has(job.id) ? "open" : ""}>
           <summary>More</summary>
           <div>
-            <button class="ghost" data-action="review-lines" data-id="${job.id}" data-filter="all">Review Lines</button>
+            <button class="ghost" data-action="review-lines" data-id="${job.id}" data-filter="${reviewCounts.suspect || reviewCounts.error ? "flagged" : "all"}">Quick review</button>
             ${canResume && document.body.classList.contains("modern-ui") ? `<button class="ghost" data-action="resume-defaults" data-id="${job.id}" title="Adopt the current Prompt defaults templates, token limit, and timeout before resuming.">Resume with prompt defaults</button>` : ""}
             <button class="ghost" data-action="edit" data-id="${job.id}" ${job.job_kind === "review" ? "disabled" : ""}>Edit Context</button>
             <button class="danger ghost" data-action="stop" data-id="${job.id}" ${["queued", "processing", "paused"].includes(job.status) ? "" : "disabled"}>Stop Job</button>
@@ -3133,7 +3139,7 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
       <button data-action="pin" data-id="${job.id}">${isJobPinned(job.id) ? "Unpin job" : "Pin job"}</button>
       <button data-action="reload-job" data-id="${job.id}" ${canReloadJob ? "" : "disabled"}>${reloadText}</button>
       <button data-action="edit" data-id="${job.id}" ${job?.job_kind !== "review" ? "" : "disabled"}>Edit context</button>
-      <button data-action="review-lines" data-id="${job.id}" data-filter="all" ${jobIssueCount(job) ? "" : "disabled"}>Review lines</button>
+      <button data-action="review-lines" data-id="${job.id}" data-filter="all" ${jobIssueCount(job) ? "" : "disabled"}>Quick review</button>
       <button class="danger" data-action="delete-job" data-id="${job.id}" ${(job.status === "processing" || job.status === "queued") ? "disabled" : ""}>Delete job</button>`;
   };
   const sortedJobs = [...visibleJobs];
@@ -3511,7 +3517,7 @@ function renderJobs(jobs) {
             <div>
               <button class="ghost" data-action="reload-job" data-id="${job.id}" title="${escapeHtml(reloadTitle)}" ${!canReload ? "disabled" : ""}>${escapeHtml(reloadLabel)}</button>
               <button class="ghost" data-action="edit" data-id="${job.id}" title="${escapeHtml(editContextTitle)}" ${!canEditContext ? "disabled" : ""}>Edit Context</button>
-              <button class="ghost" data-action="review-lines" data-id="${job.id}" data-filter="all" ${issueCount ? "" : "disabled"}>Review Lines${issueCount ? ` (${issueCount})` : ""}</button>
+              <button class="ghost" data-action="review-lines" data-id="${job.id}" data-filter="all" ${issueCount ? "" : "disabled"}>Quick review${issueCount ? ` (${issueCount})` : ""}</button>
               <button class="danger ghost" data-action="delete-job" data-id="${job.id}" ${(job.status === "processing" || job.status === "queued") ? "disabled" : ""}>Delete Job</button>
             </div>
           </details>
@@ -3615,9 +3621,32 @@ function updateLogEventList(job) {
   }).join("") : `<p class="job-meta">${total ? "No events match these filters." : "No verbose events yet."}</p>`;
 }
 
+function updateLogFollowControl(tab = logDialog.querySelector('[data-log-tab][aria-selected="true"]')?.dataset.logTab) {
+  const button = logDialog.querySelector("[data-log-newest]");
+  button.hidden = tab !== "events";
+  const atNewest = logDialogBody.scrollTop <= 24;
+  const label = atNewest ? "At newest" : "Jump to newest";
+  if (button.textContent !== label) button.textContent = label;
+  button.setAttribute("aria-disabled", String(atNewest));
+}
+
+function updateLogTabs(counts, available, activeTab) {
+  for (const button of logDialog.querySelectorAll("[data-log-tab]")) {
+    const tab = button.dataset.logTab;
+    const selected = tab === activeTab;
+    const count = button.querySelector("[data-log-tab-count]");
+    const label = String(counts[tab]);
+    if (count.textContent !== label) count.textContent = label;
+    button.disabled = tab !== "events" && !available[tab];
+    button.classList.toggle("active", selected);
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+}
+
 function refreshOpenLogDialog(job) {
   const active = document.activeElement;
-  const eventsTab = logDialogBody?.querySelector('[data-log-tab="events"]');
+  const eventsTab = logDialog?.querySelector('[data-log-tab="events"]');
   if (!logDialog?.open || !logDialogBody.contains(active) || !eventsTab) {
     renderLogDialog(job, { preserveScroll: true });
     return;
@@ -3625,8 +3654,9 @@ function refreshOpenLogDialog(job) {
   displayedLogJob = job;
   const scrollTop = logDialogBody.scrollTop;
   const scrollHeight = logDialogBody.scrollHeight;
-  const text = `Events ${job.logs?.length || 0}`;
-  if (eventsTab.textContent !== text) eventsTab.textContent = text;
+  const count = eventsTab.querySelector("[data-log-tab-count]");
+  const text = String(job.logs?.length || 0);
+  if (count.textContent !== text) count.textContent = text;
   updateLogEventList(job);
   if (scrollTop > 24 && eventsTab.getAttribute("aria-selected") === "true") {
     logDialogBody.scrollTop = Math.max(0, scrollTop + logDialogBody.scrollHeight - scrollHeight);
@@ -3635,10 +3665,10 @@ function refreshOpenLogDialog(job) {
 
 function setLogTab(tab) {
   if (!openLogJobId) return;
-  const selected = logDialogBody.querySelector(`[data-log-tab="${CSS.escape(tab)}"]:not(:disabled)`);
+  const selected = logDialog.querySelector(`[data-log-tab="${CSS.escape(tab)}"]:not(:disabled)`);
   if (!selected) return;
   logDialogTabs.set(openLogJobId, tab);
-  for (const item of logDialogBody.querySelectorAll("[data-log-tab]")) {
+  for (const item of logDialog.querySelectorAll("[data-log-tab]")) {
     const active = item === selected;
     item.classList.toggle("active", active);
     item.setAttribute("aria-selected", String(active));
@@ -3650,12 +3680,14 @@ function setLogTab(tab) {
     panel.hidden = !active;
   }
   logDialogBody.scrollTop = 0;
+  updateLogFollowControl(tab);
+  if (tab === "vision") refreshVisionRails(logDialogBody);
   selected.focus({ preventScroll: true });
   scheduleConsoleUiSave();
 }
 
 function renderLogDialog(job, options = {}) {
-  if (!job || !logDialogTitle || !logDialogBody) return;
+  if (!job || !logDialogJob || !logDialogBody) return;
   displayedLogJob = job;
   captureVisionRailScrolls(logDialogBody);
   const savedReading = options.restoreReading ? logDialogReadingState.get(job.id) : null;
@@ -3671,7 +3703,9 @@ function renderLogDialog(job, options = {}) {
   const visionStats = job.vision_stats || {};
   const adaptiveVisionEnabled = Boolean(job?.settings?.adaptive_vision);
   const sceneVisionEnabled = Boolean(job?.settings?.visual_scene_context);
-  const visionEnabled = adaptiveVisionEnabled || sceneVisionEnabled;
+  const visionEnabled = adaptiveVisionEnabled || sceneVisionEnabled || Boolean(
+    job.visual_frames?.length || job.visual_scene_contexts?.length || visualObservations.length
+  );
   const sourceCount = Number(Array.isArray(job.original_lines) ? job.original_lines.length : 0);
   const translatedCount = Number(Array.isArray(job.translated_lines) ? job.translated_lines.length : 0);
   const timeoutInfo = currentRequestTimeoutInfo(job);
@@ -3679,28 +3713,15 @@ function renderLogDialog(job, options = {}) {
   const availableTabs = { references: referenceTracks.length, vision: visionEnabled, issues: issues.length };
   const activeTab = availableTabs[savedTab] ? savedTab : "events";
   const eventFilter = logEventFilters.get(job.id) || {};
-  const issueCount = issues.length;
-  if (document.body.classList.contains("modern-ui")) {
-    logDialogTitle.textContent = "Job log";
-    let jobLabel = logDialogTitle.parentElement.querySelector(".modern-dialog-subtitle");
-    if (!jobLabel) {
-      jobLabel = document.createElement("div");
-      jobLabel.className = "modern-dialog-subtitle";
-      logDialogTitle.after(jobLabel);
-    }
-    jobLabel.textContent = title;
-    jobLabel.title = title;
-  } else {
-    logDialogTitle.textContent = `${title} Log`;
-  }
+  logDialogJob.textContent = title;
+  logDialogJob.title = title;
+  updateLogTabs({
+    events: logs.length,
+    references: referenceTracks.length,
+    vision: visualObservations.length + (job.visual_scene_contexts || []).length,
+    issues: issues.length,
+  }, availableTabs, activeTab);
   logDialogBody.innerHTML = `
-    <div class="log-tabs" role="tablist" aria-label="Log sections">
-      <button type="button" role="tab" id="log-tab-events" aria-controls="log-panel-events" aria-selected="${activeTab === "events"}" tabindex="${activeTab === "events" ? "0" : "-1"}" class="log-tab ${activeTab === "events" ? "active" : ""}" data-log-tab="events">Events ${escapeHtml(String(logs.length))}</button>
-      <button type="button" role="tab" id="log-tab-references" aria-controls="log-panel-references" aria-selected="${activeTab === "references"}" tabindex="${activeTab === "references" ? "0" : "-1"}" class="log-tab ${activeTab === "references" ? "active" : ""}" data-log-tab="references" ${referenceTracks.length ? "" : "disabled"}>References ${escapeHtml(String(referenceTracks.length))}</button>
-      <button type="button" role="tab" id="log-tab-vision" aria-controls="log-panel-vision" aria-selected="${activeTab === "vision"}" tabindex="${activeTab === "vision" ? "0" : "-1"}" class="log-tab ${activeTab === "vision" ? "active" : ""}" data-log-tab="vision" ${visionEnabled ? "" : "disabled"}>Vision ${escapeHtml(String(visualObservations.length + (job.visual_scene_contexts || []).length))}</button>
-      <button type="button" role="tab" id="log-tab-issues" aria-controls="log-panel-issues" aria-selected="${activeTab === "issues"}" tabindex="${activeTab === "issues" ? "0" : "-1"}" class="log-tab ${activeTab === "issues" ? "active" : ""}" data-log-tab="issues" ${issueCount ? "" : "disabled"}>Issues ${escapeHtml(String(issueCount))}</button>
-      <button type="button" class="ghost log-follow-state" data-log-newest>${preserveScroll && !wasNearTop ? "Jump to newest" : "At newest"}</button>
-    </div>
     <div class="log-overview">
       <div class="log-overview-item">
         <span>Status</span>
@@ -3804,12 +3825,12 @@ function renderLogDialog(job, options = {}) {
     </section>
     <section role="tabpanel" id="log-panel-issues" aria-labelledby="log-tab-issues" class="log-tab-panel ${activeTab === "issues" ? "active" : ""}" data-log-panel="issues" ${activeTab === "issues" ? "" : "hidden"}>
       ${issues.length ? `
-        <div class="mini-eyebrow">Flagged Subtitle Lines</div>
+        <div class="mini-eyebrow">Subtitle findings</div>
         <div class="issue-list">
           ${issues.map(issue => `
             <article class="issue-entry ${escapeHtml(issue.status || "suspect")}">
               <div class="issue-entry-head">
-                <span class="log-badge ${escapeHtml(issue.status || "suspect")}">${escapeHtml(issue.status || "suspect")}</span>
+                <span class="log-badge ${escapeHtml(issue.status || "suspect")}">${escapeHtml(issueStatusLabel(issue.status))}</span>
                 <a class="log-batch log-cue-link" href="${escapeHtml(reviewWorkspaceUrl(job.id, null, Number(issue.position) + 1))}">Line ${escapeHtml(String((issue.position ?? 0) + 1))}</a>
                 ${hasBatchIndex(issue.batch_index) ? `<span class="log-time">Batch ${escapeHtml(String(issue.batch_index))}</span>` : ""}
               </div>
@@ -3819,7 +3840,7 @@ function renderLogDialog(job, options = {}) {
             </article>
           `).join("")}
         </div>
-      ` : `<p class="job-meta">No flagged subtitle lines yet.</p>`}
+      ` : `<p class="job-meta">No subtitle findings yet.</p>`}
     </section>
   `;
   updateLogEventList(job);
@@ -3833,11 +3854,19 @@ function renderLogDialog(job, options = {}) {
     scrollTop: logDialogBody.scrollTop,
     scrollHeight: logDialogBody.scrollHeight,
   });
+  updateLogFollowControl(activeTab);
   refreshVisionRails(logDialogBody);
+}
+
+function issueStatusLabel(status) {
+  if (status === "auto_fixed") return "Auto-fixed";
+  if (status === "manual_fixed") return "Fixed manually";
+  return status || "Suspect";
 }
 
 function filterIssues(issues, filter) {
   if (filter === "all") return issues;
+  if (filter === "flagged") return issues.filter(issue => issue.status === "suspect" || issue.status === "error");
   if (filter === "fixed") {
     return issues.filter(issue => issue.status === "auto_fixed" || issue.status === "manual_fixed");
   }
@@ -3996,39 +4025,40 @@ function syncReviewActionState(position) {
   actionButton.title = meta.title;
 }
 
-function renderReviewDialog(job, filter = "all") {
-  if (!job || !reviewDialogTitle || !reviewDialogBody) return;
+function renderReviewDialog(job, filter = "all", { resetScroll = false } = {}) {
+  if (!job || !reviewDialogJob || !reviewDialogBody) return;
+  displayedReviewJob = job;
+  const scrollTop = reviewDialogBody.scrollTop;
+  const focused = document.activeElement;
+  const focusedRow = reviewDialogBody.contains(focused) ? focused.closest("[data-quick-review-line]") : null;
+  const focusedAction = ["apply", "retranslate", "remove", "snapshot"]
+    .find(action => focusedRow && focused.hasAttribute(`data-review-${action}`));
   const issues = Array.isArray(job.validation_issues) ? job.validation_issues : [];
+  const sources = new Map((job.original_lines || []).map(line => [Number(line.position), line]));
+  const translations = new Map((job.translated_lines || []).map(line => [Number(line.position), line]));
   const pendingRetranslations = new Map(
     (Array.isArray(job.pending_retranslations) ? job.pending_retranslations : []).map(item => [Number(item.position), item]),
   );
   const filteredIssues = filterIssues(issues, filter);
   const counts = {
     all: issues.length,
+    flagged: filterIssues(issues, "flagged").length,
     suspect: issues.filter(issue => issue.status === "suspect").length,
     fixed: issues.filter(issue => issue.status === "auto_fixed" || issue.status === "manual_fixed").length,
     error: issues.filter(issue => issue.status === "error").length,
   };
-  reviewDialogTitle.textContent = `${job.display_title || job.title || job.display_filename || job.filename || "Job"} Review`;
+  const title = job.display_title || job.title || job.display_filename || job.filename || "Job";
+  reviewDialogJob.textContent = title;
+  reviewDialogJob.title = title;
+  reviewDialogWorkspace.href = reviewWorkspaceUrl(job.id, filter);
+  for (const button of reviewDialog.querySelectorAll("[data-review-filter]")) {
+    const name = button.dataset.reviewFilter;
+    const active = name === filter;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+    button.querySelector("[data-review-filter-count]").textContent = counts[name];
+  }
   reviewDialogBody.innerHTML = `
-    <div class="review-workspace-cta">
-      <div>
-        <div class="mini-eyebrow">Better Workflow</div>
-        <strong>Use the Review Workspace for table view, faster navigation, and batch-card editing.</strong>
-      </div>
-      <a class="review-workspace-link" href="${reviewWorkspaceUrl(job.id)}">Open Workspace</a>
-    </div>
-    <div class="review-filter-row">
-      ${["all", "suspect", "fixed", "error"].map(name => `
-        <button
-          type="button"
-          class="review-filter ${name === filter ? "is-active" : ""}"
-          data-review-filter="${escapeHtml(name)}"
-        >
-          ${escapeHtml(name === "all" ? "All" : name.charAt(0).toUpperCase() + name.slice(1))} (${escapeHtml(String(counts[name]))})
-        </button>
-      `).join("")}
-    </div>
     ${filteredIssues.length ? `
       <div class="review-list">
         ${filteredIssues.map(issue => {
@@ -4036,7 +4066,8 @@ function renderReviewDialog(job, filter = "all") {
           const textId = `review-line-${job.id}-${position}`;
           const draftKey = `${job.id}:${position}`;
           const instructionDraftKey = reviewInstructionKey(job.id, position);
-          const originalText = issue.translated_text || "";
+          const sourceText = sources.get(position)?.text ?? issue.source_text ?? "";
+          const originalText = translations.get(position)?.text ?? (Array.isArray(job.translated_lines) ? "" : issue.translated_text || "");
           const currentText = reviewDrafts.has(draftKey) ? reviewDrafts.get(draftKey) : originalText;
           const pendingRetranslation = pendingRetranslations.get(position);
           const currentInstruction = reviewInstructionDrafts.has(instructionDraftKey)
@@ -4054,14 +4085,14 @@ function renderReviewDialog(job, filter = "all") {
               ? "Queue this line for retranslation. It will run at a safe batch boundary."
               : "Run a fresh retranslation for this line now, using the optional instruction below.");
           return `
-            <article class="review-item ${escapeHtml(issue.status || "suspect")}">
+            <article class="review-item ${escapeHtml(issue.status || "suspect")}" data-quick-review-line="${escapeHtml(String(position))}">
               <div class="issue-entry-head">
-                <span class="log-badge ${escapeHtml(issue.status || "suspect")}">${escapeHtml(issue.status || "suspect")}</span>
+                <span class="log-badge ${escapeHtml(issue.status || "suspect")}">${escapeHtml(issueStatusLabel(issue.status))}</span>
                 <span class="log-batch">Line ${escapeHtml(String(position + 1))}</span>
                 ${hasBatchIndex(issue.batch_index) ? `<span class="log-time">Batch ${escapeHtml(String(issue.batch_index))}</span>` : ""}
                 ${pendingRetranslation ? `<span class="log-badge info">queued</span>` : ""}
               </div>
-              <div class="review-source"><strong>Source</strong><p>${escapeHtml(issue.source_text || "")}</p></div>
+              <div class="review-source"><strong>Source</strong><p dir="auto">${escapeHtml(sourceText || "No matching source cue.")}</p></div>
               <label class="review-edit">
                 <strong>Translation</strong>
                 <textarea
@@ -4069,6 +4100,7 @@ function renderReviewDialog(job, filter = "all") {
                   data-review-input="${escapeHtml(String(position))}"
                   data-original="${escapeHtml(originalText)}"
                   data-review-editable="true"
+                  dir="auto"
                 >${escapeHtml(currentText)}</textarea>
               </label>
               <label class="review-instruction">
@@ -4125,8 +4157,15 @@ function renderReviewDialog(job, filter = "all") {
           `;
         }).join("")}
       </div>
-    ` : `<p class="job-meta">No lines in this filter.</p>`}
+    ` : `<p class="quick-review-empty job-meta" role="status">No lines in this filter.</p>`}
   `;
+  reviewDialogBody.scrollTop = resetScroll ? 0 : scrollTop;
+  if (focusedAction) {
+    const replacement = reviewDialogBody.querySelector(
+      `[data-quick-review-line="${CSS.escape(focusedRow.dataset.quickReviewLine)}"] [data-review-${focusedAction}]:not(:disabled)`,
+    );
+    (replacement || reviewDialog.querySelector('[data-review-filter][aria-pressed="true"]'))?.focus({ preventScroll: true });
+  }
 }
 
 async function fetchFullJob(jobId, signal = undefined) {
@@ -4292,10 +4331,9 @@ async function fetchJobs({ force = false, periodic = false } = {}) {
     if (openReviewJobId) {
       const openJob = detailsById.get(openReviewJobId);
       if (openJob) {
-        const activeReviewInput = reviewDialog?.open
-          ? reviewDialog.querySelector("[data-review-editable]:focus")
-          : null;
-        if (!activeReviewInput) renderReviewDialog(openJob, openReviewFilter);
+        const reviewingResult = reviewDialog?.open && reviewDialogBody.contains(document.activeElement);
+        if (!reviewingResult) renderReviewDialog(openJob, openReviewFilter);
+        else displayedReviewJob = openJob;
         if (!reviewDialog?.open) reviewDialog?.showModal();
       } else if (!jobs.some(job => job.id === openReviewJobId) && reviewDialog?.open) {
         reviewDialog.close();
@@ -4935,7 +4973,7 @@ async function performAction(action, jobId, filter = "all", trigger = null) {
       const fullJob = await fetchReviewJob(jobId);
       openReviewJobId = jobId;
       openReviewFilter = filter || "all";
-      renderReviewDialog(fullJob, openReviewFilter);
+      renderReviewDialog(fullJob, openReviewFilter, { resetScroll: true });
       reviewDialog.showModal();
       return;
     }
@@ -5445,12 +5483,10 @@ document.addEventListener("click", (event) => {
   }
   const reviewFilter = event.target.closest("[data-review-filter]");
   if (reviewFilter) {
-    if (!openReviewJobId) return;
+    if (!openReviewJobId || displayedReviewJob?.id !== openReviewJobId) return;
     openReviewFilter = reviewFilter.dataset.reviewFilter || "all";
+    renderReviewDialog(displayedReviewJob, openReviewFilter, { resetScroll: true });
     scheduleConsoleUiSave();
-    void fetch(`/api/jobs/${openReviewJobId}`)
-      .then(response => response.json())
-      .then(job => renderReviewDialog(job, openReviewFilter));
     return;
   }
   const logTab = event.target.closest("[data-log-tab]");
@@ -5696,8 +5732,9 @@ reviewDialog?.addEventListener("close", () => {
   ));
   openReviewJobId = null;
   openReviewFilter = "all";
+  displayedReviewJob = null;
   scheduleConsoleUiSave();
-  if (preservedDraft) showConsoleToast("Unsaved review draft preserved. Reopen Review Lines to continue.", "warning");
+  if (preservedDraft) showConsoleToast("Unsaved review draft preserved. Reopen Quick review to continue.", "warning");
 });
 snapshotDialog?.addEventListener("close", () => {
   const preservedDraft = Boolean(
@@ -5716,9 +5753,7 @@ logDialogBody?.addEventListener("scroll", () => {
     scrollTop: logDialogBody.scrollTop,
     scrollHeight: logDialogBody.scrollHeight,
   });
-  const newest = logDialogBody.querySelector("[data-log-newest]");
-  const label = logDialogBody.scrollTop <= 24 ? "At newest" : "Jump to newest";
-  if (newest && newest.textContent !== label) newest.textContent = label;
+  updateLogFollowControl();
 }, { passive: true });
 function changeLogEventFilter() {
   if (!displayedLogJob) return;
@@ -5744,10 +5779,10 @@ logDialogBody?.addEventListener("focusout", event => {
     requestAnimationFrame(() => { if (displayedLogJob) updateLogBatchOptions(displayedLogJob); });
   }
 });
-logDialogBody?.addEventListener("keydown", (event) => {
+logDialog?.addEventListener("keydown", (event) => {
   const current = event.target instanceof Element ? event.target.closest('[role="tab"][data-log-tab]') : null;
   if (!current || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  const tabs = [...logDialogBody.querySelectorAll('[role="tab"][data-log-tab]:not(:disabled)')];
+  const tabs = [...logDialog.querySelectorAll('[role="tab"][data-log-tab]:not(:disabled)')];
   const index = tabs.indexOf(current);
   if (index < 0 || !tabs.length) return;
   event.preventDefault();
@@ -5815,9 +5850,7 @@ dialog?.addEventListener("close", () => {
 });
 confirmDialogSubmit?.addEventListener("click", () => settleConfirmation(true));
 confirmDialogCancel?.addEventListener("click", () => settleConfirmation(false));
-confirmDialog?.addEventListener("click", event => {
-  if (event.target === confirmDialog && confirmDialog.open) settleConfirmation(false);
-});
+window.DialogControls?.dismissOnBackdrop(confirmDialog, () => settleConfirmation(false));
 confirmDialog?.addEventListener("cancel", event => {
   event.preventDefault();
   settleConfirmation(false);
@@ -5829,11 +5862,7 @@ confirmDialog?.addEventListener("close", () => {
   resolve(confirmDialog.returnValue === "confirm");
 });
 for (const dismissibleDialog of [dialog, detailDialog, visionEvidenceDialog, logDialog, reviewDialog, snapshotDialog]) {
-  dismissibleDialog?.addEventListener("click", (event) => {
-    if (event.target === dismissibleDialog && dismissibleDialog.open) {
-      dismissibleDialog.close();
-    }
-  });
+  window.DialogControls?.dismissOnBackdrop(dismissibleDialog);
   dismissibleDialog?.querySelector("form")?.addEventListener("submit", (event) => {
     event.preventDefault();
   });
@@ -5875,8 +5904,7 @@ visionEvidencePrev?.addEventListener("click", () => navigateVisionEvidence(-1));
 visionEvidenceNext?.addEventListener("click", () => navigateVisionEvidence(1));
 visionEvidenceDialog?.addEventListener("close", () => {
   visionEvidenceRequest += 1;
-  openVisionEvidenceJobId = null;
-  openVisionEvidenceFrameId = null;
+  displayedVisionEvidence = null;
 });
 document.addEventListener("keydown", (event) => {
   if (!event.isComposing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -5914,12 +5942,11 @@ document.addEventListener("keydown", (event) => {
     closeMobileJobDetails({ restoreFocus: true });
     return;
   }
-  if (visionEvidenceDialog?.open && event.key === "ArrowLeft") {
+  if (visionEvidenceDialog?.open && visionEvidenceDialog.contains(event.target)
+      && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing
+      && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
     event.preventDefault();
-    navigateVisionEvidence(-1);
-  } else if (visionEvidenceDialog?.open && event.key === "ArrowRight") {
-    event.preventDefault();
-    navigateVisionEvidence(1);
+    navigateVisionEvidence(event.key === "ArrowLeft" ? -1 : 1);
   } else if (
     event.key === "/"
     && !event.ctrlKey
@@ -6039,6 +6066,9 @@ document.addEventListener("change", (event) => {
 }, true);
 document.addEventListener("toggle", (event) => {
   const target = event.target;
+  if (target.open && (target instanceof HTMLDetailsElement || target instanceof HTMLDialogElement)) {
+    refreshVisionRails(target);
+  }
   if (!(target instanceof HTMLDetailsElement)) return;
   const auxiliaryJobId = target.dataset.jobAuxiliary;
   if (auxiliaryJobId) {

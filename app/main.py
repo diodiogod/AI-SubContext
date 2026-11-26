@@ -9,6 +9,7 @@ from typing import Literal
 from urllib.parse import urlencode, urlparse
 from uuid import uuid4
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -16,7 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from app.config import TranslationSettings
-from app.job_manager import DuplicateActiveJobError, LineRetranslationSupersededError, VisualContextReuseError, job_manager
+from app.job_manager import (
+    DuplicateActiveJobError,
+    LineRetranslationSupersededError,
+    VisualContextReuseError,
+    VisualCueUnavailableError,
+    job_manager,
+)
 from app.models import (
     CreateJobResponse,
     GenerateContextResponse,
@@ -35,6 +42,7 @@ from app.models import (
     UpdateContextRequest,
 )
 from app.srt_utils import InvalidSubtitleFileError
+from app.translator import ModelRequestTimeout
 from app.version import __version__
 
 
@@ -176,7 +184,9 @@ def _job_display_labels(job: TranslationJob) -> dict[str, str]:
 
 
 def _job_payload(job) -> dict:
-    return job.model_dump(mode="json", exclude={"video_path"}) | _job_display_labels(job)
+    payload = job.model_dump(mode="json", exclude={"video_path", "visual_frames"}) | _job_display_labels(job)
+    payload["visual_frames"] = [frame.model_dump(mode="json") for frame in job.visual_frames[-240:]]
+    return payload
 
 
 _SUMMARY_SETTING_FIELDS = {
@@ -362,6 +372,7 @@ def _job_review_payload(job: TranslationJob) -> dict:
         )
         for issue in job.validation_issues
     ]
+    payload["visual_cue_ranges"] = job_manager.visual_cue_ranges(job)
     payload.update(_job_display_labels(job))
     return payload
 
@@ -473,12 +484,10 @@ async def get_vision_frame(job_id: str, frame_id: str) -> FileResponse:
     job = job_manager.get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    frame = next((item for item in job.visual_frames if item.id == frame_id), None)
+    frame = job_manager.get_visual_frame(job, frame_id)
     if frame is None:
         raise HTTPException(status_code=404, detail="Vision frame not found")
-    is_scene_frame = "scene_context" in frame.categories or frame.id.startswith("b-")
-    cache_batch_index = -frame.batch_index if is_scene_frame else frame.batch_index
-    frame_path = job_manager.vision.frame_path(job.id, cache_batch_index, frame.timestamp_ms)
+    frame_path = job_manager.visual_frame_path(job, frame)
     if not frame_path.is_file():
         raise HTTPException(status_code=404, detail="Vision frame file not found")
     return FileResponse(
@@ -486,6 +495,17 @@ async def get_vision_frame(job_id: str, frame_id: str) -> FileResponse:
         media_type="image/jpeg",
         headers={"Cache-Control": "private, max-age=3600"},
     )
+
+
+@app.get("/api/jobs/{job_id}/lines/{position}/visual-cues")
+async def get_line_visual_cues(job_id: str, position: int) -> dict:
+    job = job_manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    frames = job_manager.line_visual_cues(job, position)
+    if frames is None:
+        raise HTTPException(status_code=404, detail="Source subtitle line not found")
+    return {"frames": frames}
 
 
 async def _read_subtitle_upload(upload: UploadFile) -> str:
@@ -1018,9 +1038,20 @@ async def retranslate_line(
     view: Literal["full", "review"] = "full",
 ) -> dict:
     try:
-        result = await job_manager.request_line_retranslation(job_id, position, request.extra_instruction)
+        result = await job_manager.request_line_retranslation(
+            job_id, position, request.extra_instruction, visual_frame_id=request.visual_frame_id,
+        )
     except LineRetranslationSupersededError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VisualCueUnavailableError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (httpx.HTTPError, ModelRequestTimeout) as exc:
+        if not request.visual_frame_id:
+            raise
+        raise HTTPException(
+            status_code=502,
+            detail="Retranslation with the frame failed. Check the model connection and image support, or turn off the frame option.",
+        ) from exc
     if not result:
         raise HTTPException(status_code=404, detail="Translated subtitle line not found")
     job, queued = result

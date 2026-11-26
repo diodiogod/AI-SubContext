@@ -94,6 +94,8 @@ const DEFAULT_REVIEW_PAGE_SIZE = 150;
 const REVIEW_PAGE_SIZES = new Set([50, DEFAULT_REVIEW_PAGE_SIZE, 300, 0]);
 const reviewLinesCache = new WeakMap();
 let reviewFilterRevision = 0;
+let reviewVisualCue = null;
+let reviewVisualCueOpen = false;
 let currentJob = null;
 let currentFilter = VALID_REVIEW_FILTERS.has(requestedReviewFilter) ? requestedReviewFilter : "all";
 let currentSearch = "";
@@ -578,6 +580,7 @@ function captureReviewUiState() {
     reviewDensity,
     reviewPageSize,
     advanceAfterEdit,
+    visualCueOpen: reviewVisualCueOpen,
     selectionMode,
     selectedPosition,
     selectedPositions: [...selectedPositions],
@@ -625,6 +628,7 @@ function restoreReviewUiState() {
   if (REVIEW_PAGE_SIZES.has(savedPageSize)) reviewPageSize = savedPageSize;
   if (pageSizeSelect) pageSizeSelect.value = String(reviewPageSize);
   advanceAfterEdit = state.advanceAfterEdit !== false;
+  reviewVisualCueOpen = state.visualCueOpen === true;
   if (advanceAfterEditToggle) advanceAfterEditToggle.checked = advanceAfterEdit;
   setSelectionMode(state.selectionMode === true, { render: false });
   if (searchEl) searchEl.value = currentSearch;
@@ -1125,8 +1129,11 @@ function getLines(job) {
   const positions = [...new Set([...sourceMap.keys(), ...translatedMap.keys(), ...issueMap.keys()])]
     .filter(Number.isFinite)
     .sort((a, b) => a - b);
+  const visualRanges = job.visual_cue_ranges || [];
+  let visualRangeIndex = 0;
   const lines = positions.map(position => {
     const line = sourceMap.get(position) || null;
+    while (visualRanges[visualRangeIndex]?.[1] < position) visualRangeIndex += 1;
     const translatedLine = translatedMap.get(position) || null;
     const issue = issueMap.get(position) || null;
     const status = lineStatus(job, issue, position, translatedMap, activePositions, recoveryPositions);
@@ -1137,6 +1144,7 @@ function getLines(job) {
     return {
       position,
       has_source: Boolean(line),
+      has_visual_cues: Boolean(line && visualRanges[visualRangeIndex]?.[0] <= position),
       source_text: line?.text || "",
       start_time: line?.start_time || translatedLine?.start_time || "",
       end_time: line?.end_time || translatedLine?.end_time || "",
@@ -1348,7 +1356,7 @@ function renderReviewTableCells(line, columns, { source_language, target_languag
 
   const renderCell = key => {
     switch (key) {
-      case "line": return `<span class="review-card-label" aria-hidden="true">Line </span>${line.position + 1}`;
+      case "line": return `<span class="review-card-label" aria-hidden="true">Line </span>${line.position + 1}${line.has_visual_cues ? '<span class="review-visual-icon review-visual-marker" title="Saved visual cues" aria-hidden="true"></span>' : ""}`;
       case "time": return `<div class="table-time">${escapeHtml(line.start_time && line.end_time ? `${line.start_time} – ${line.end_time}` : "—")}</div>`;
       case "status": return statusBadge(line.status);
       case "reason": return `<div class="table-reasons">${renderReasonTags(line.reason_tags)}</div>`;
@@ -1502,7 +1510,7 @@ function renderTable(job) {
           aria-rowindex="${page.start + index + 2}"
           tabindex="${selectedPosition === line.position ? "0" : "-1"}"
           aria-selected="${selectedPositions.has(line.position) || (!selectionMode && selectedPosition === line.position) ? "true" : "false"}"
-          aria-label="Line ${escapeHtml(String(line.position + 1))}, ${escapeHtml(line.status.replaceAll("_", " "))}">
+          aria-label="Line ${escapeHtml(String(line.position + 1))}, ${escapeHtml(line.status.replaceAll("_", " "))}${line.has_visual_cues ? ", saved visual cues" : ""}">
         ${renderReviewTableCells(line, columns, job.settings || {})}
       </tr>
     `;
@@ -1542,12 +1550,131 @@ function replaceReviewInspector(markup, position) {
   const active = document.activeElement;
   const containsFocus = sideBody.contains(active);
   const focusId = containsFocus ? active.id : "";
+  const selection = focusId && Number.isInteger(active.selectionStart)
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
   const samePosition = sideBody.dataset.position === String(position);
   sideBody.innerHTML = markup;
   sideBody.dataset.position = String(position);
   if (!samePosition || !focusId) return;
   const replacement = document.getElementById(focusId);
-  if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
+  if (replacement && !replacement.disabled) {
+    replacement.focus({ preventScroll: true });
+    if (selection) replacement.setSelectionRange(...selection);
+  }
+}
+
+function visualCueState(line) {
+  if (reviewVisualCue?.position !== line?.position) reviewVisualCue = null;
+  if (!line?.has_visual_cues) return null;
+  return reviewVisualCue ??= {
+    position: line.position, open: reviewVisualCueOpen, loading: false, frames: null, index: 0,
+    error: false, failedImage: "", retry: 0, attached: false,
+  };
+}
+
+function visualCueTime(timestamp) {
+  const seconds = Math.floor(timestamp / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = String(seconds % 60).padStart(2, "0");
+  const time = hours ? `${hours}:${String(minutes).padStart(2, "0")}:${remainder}` : `${minutes}:${remainder}`;
+  return timestamp % 1000 ? `${time}.${String(timestamp % 1000).padStart(3, "0")}` : time;
+}
+
+function activeVisualFrame(state) {
+  const frame = state?.frames?.[state.index];
+  return frame?.available && state.failedImage !== frame.id ? frame : null;
+}
+
+function renderVisualCue(state, actionBusy) {
+  if (!state) return "";
+  const frame = state.frames?.[state.index];
+  const available = activeVisualFrame(state);
+  const time = frame ? visualCueTime(frame.timestamp_ms) : "";
+  const kind = frame?.kind === "scene" ? "Scene frame" : "Line frame";
+  const frameUrl = available
+    ? `/api/jobs/${encodeURIComponent(jobId)}/vision/frames/${encodeURIComponent(frame.id)}`
+    : "";
+  let content = "";
+  if (state.open) {
+    if (state.loading) content = '<p class="job-meta" role="status">Loading saved frames…</p>';
+    else if (state.error) {
+      content = '<p class="job-meta" role="status">Could not load saved visual cues.</p><button type="button" class="ghost" id="workspace-visual-retry">Retry</button>';
+    } else if (!frame) content = '<p class="job-meta">No saved frames are available for this cue.</p>';
+    else {
+      const observation = frame.observation || {};
+      content = `
+        ${available ? `
+          <a class="review-visual-image-link" id="workspace-visual-full" href="${frameUrl}" target="_blank" rel="noopener" title="Open full frame" aria-label="Open ${kind.toLowerCase()} at ${escapeHtml(time)} in a new tab">
+            <img id="workspace-visual-image" src="${frameUrl}${state.retry ? `?retry=${state.retry}` : ""}" alt="${kind} at ${escapeHtml(time)}" decoding="async" />
+          </a>` : `
+          <div class="review-visual-unavailable">
+            <p class="job-meta" role="status">The image for this frame is unavailable.</p>
+            <button type="button" class="ghost" id="workspace-visual-retry" ${actionBusy ? "disabled" : ""}>Retry</button>
+          </div>`}
+        <div class="review-visual-navigation">
+          <span class="review-visual-caption">${kind} · ${escapeHtml(time)}</span>
+          ${state.frames.length > 1 ? `<div class="review-visual-stepper" role="group" aria-label="Saved frames">
+            <button type="button" class="ghost" id="workspace-visual-previous" aria-label="Previous frame" ${state.index === 0 || actionBusy ? "disabled" : ""}>‹</button>
+            <span class="job-meta">${state.index + 1} of ${state.frames.length}</span>
+            <button type="button" class="ghost" id="workspace-visual-next" aria-label="Next frame" ${state.index === state.frames.length - 1 || actionBusy ? "disabled" : ""}>›</button>
+          </div>` : ""}
+        </div>
+        ${observation.answer ? `<p class="review-visual-note"><strong>Saved observation</strong> ${escapeHtml(observation.answer)}</p>`
+          : frame.scene_summary ? `<p class="review-visual-note"><strong>Scene summary</strong> ${escapeHtml(frame.scene_summary)}</p>` : ""}
+        ${available ? `<label class="review-visual-attach">
+          <input type="checkbox" id="workspace-visual-attach" ${state.attached ? "checked" : ""} ${actionBusy ? "disabled" : ""} />
+          <span>Use this frame in retranslation <small>Requires an image-capable model</small></span>
+        </label>` : ""}`;
+    }
+  }
+  return `<section class="review-visual-cues" aria-label="Visual cues">
+    <button type="button" class="ghost review-visual-toggle" id="workspace-visual-toggle" aria-controls="workspace-visual-content" aria-expanded="${state.open}">
+      <span class="review-visual-icon" aria-hidden="true"></span>
+      <span>Visual cues</span>
+      ${state.attached && available ? `<span class="review-visual-attached">Frame ${escapeHtml(time)} selected</span>` : ""}
+      <span class="review-visual-chevron" aria-hidden="true"></span>
+    </button>
+    <div id="workspace-visual-content" class="review-visual-content" ${state.open ? "" : "hidden"}>${content}</div>
+  </section>`;
+}
+
+function revealVisualCue() {
+  if (compactReview.matches && reviewVisualCue?.open) {
+    const toggle = document.getElementById("workspace-visual-toggle");
+    if (document.activeElement === toggle || document.activeElement === document.body) {
+      toggle?.scrollIntoView({ block: "start", behavior: "instant" });
+    }
+  }
+}
+
+async function loadVisualCues(state, { reveal = false, renderLoading = true } = {}) {
+  if (state.loading) return;
+  const selectedId = state.frames?.[state.index]?.id;
+  state.loading = true;
+  state.error = false;
+  if (renderLoading) renderSide(currentJob);
+  try {
+    const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/lines/${state.position}/visual-cues`, {
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!response.ok) throw new Error("Could not load saved frames.");
+    const { frames } = await response.json();
+    state.frames = frames;
+    const priorIndex = frames.findIndex(frame => frame.id === selectedId);
+    const availableIndex = frames.findIndex(frame => frame.available);
+    state.index = Math.max(0, priorIndex < 0 ? availableIndex : priorIndex);
+    state.failedImage = "";
+    if (priorIndex < 0 || !activeVisualFrame(state)) state.attached = false;
+  } catch (_) {
+    state.error = true;
+  } finally {
+    state.loading = false;
+    if (reviewVisualCue === state) {
+      renderSide(currentJob);
+      if (reveal) revealVisualCue();
+    }
+  }
 }
 
 function renderSide(job) {
@@ -1607,6 +1734,10 @@ function renderSide(job) {
   }
 
   const line = selectedLine(job);
+  const visual = visualCueState(line);
+  if (visual?.open && !visual.frames && !visual.loading && !visual.error) {
+    void loadVisualCues(visual, { renderLoading: false });
+  }
   if (!line) {
     replaceReviewInspector('<p class="job-meta">Select a line to review it here.</p>', "none");
     return;
@@ -1616,6 +1747,11 @@ function renderSide(job) {
   const instruction = instructionDrafts.get(lineKey(line.position)) ?? "";
   const action = reviewActionMeta(draft, line.translated_text);
   const notes = line.issue?.notes || [];
+  const canQueueRetranslation = job.status === "processing" || job.status === "queued";
+  const withFrame = visual?.attached && activeVisualFrame(visual);
+  const retranslateLabel = canQueueRetranslation
+    ? (withFrame ? "Queue with frame" : "Queue Retranslate")
+    : (withFrame ? "Retranslate with frame" : "Retranslate");
   const formattingNeedsAttention = !parseSubtitleFormatting(draft).valid
     || line.reason_tags.includes("formatting_mismatch");
   const editorOpen = rawEditorOpenPositions.has(line.position)
@@ -1659,6 +1795,7 @@ function renderSide(job) {
       </div>
       <div id="workspace-translation-preview" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto">${draft ? renderSubtitlePreview(draft) : `<p class="job-meta">${emptyTranslationLabel(line.status)}</p>`}</div>
     </div>
+    ${renderVisualCue(visual, actionBusy)}
     <section class="review-raw-editor" id="workspace-editor" aria-label="Translation editor" ${editorOpen ? "" : "hidden"}>
       <div class="review-format-tools" role="group" aria-label="Subtitle formatting">
         <button type="button" class="ghost" data-review-format="b" aria-label="Toggle bold" title="Toggle bold" ${actionBusy ? "disabled" : ""}><b>B</b></button>
@@ -1684,7 +1821,7 @@ function renderSide(job) {
         <strong>Retranslate Instruction</strong>
         <input id="workspace-instruction" type="text" value="${escapeHtml(instruction)}" placeholder="Optional" ${actionBusy ? "readonly" : ""} />
       </label>
-      <button type="button" class="ghost" id="workspace-retranslate" ${actionBusy || !line.has_source ? "disabled" : ""} ${actionBusy ? "aria-busy=\"true\"" : ""} ${!line.has_source ? "title=\"Extra output has no source cue to retranslate. Edit or remove it instead.\"" : ""}>${actionBusy ? "Working…" : (job.status === "processing" || job.status === "queued" ? "Queue Retranslate" : "Retranslate")}</button>
+      <button type="button" class="ghost" id="workspace-retranslate" ${actionBusy || !line.has_source ? "disabled" : ""} ${actionBusy ? "aria-busy=\"true\"" : ""} ${!line.has_source ? "title=\"Extra output has no source cue to retranslate. Edit or remove it instead.\"" : ""}>${actionBusy ? "Working…" : retranslateLabel}</button>
     </div>
     ${notes.length ? `<div class="issue-notes">${notes.map(note => `<div>${escapeHtml(note)}</div>`).join("")}</div>` : ""}
     <div class="review-actions review-decision-bar">
@@ -2005,7 +2142,7 @@ async function saveLineAt(position, text, mode = "save") {
   }
 }
 
-async function retranslateLineAt(position, instruction = "") {
+async function retranslateLineAt(position, instruction = "", visualFrameId = "") {
   if (!currentJob || position === null || position === undefined) return false;
   const nextPosition = advanceAfterEdit && !bulkActionProgress && !autoRewritePending
     ? nextVisibleWorkflowPosition(currentJob, position)
@@ -2018,14 +2155,18 @@ async function retranslateLineAt(position, instruction = "") {
     const response = await fetch(`/api/jobs/${jobId}/lines/${position}/retranslate?view=review`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ extra_instruction: instruction }),
+      body: JSON.stringify({ extra_instruction: instruction, ...(visualFrameId ? { visual_frame_id: visualFrameId } : {}) }),
     });
     if (response.status === 409) throw new Error("The subtitle changed during retranslation. The newer edit was kept.");
-    if (!response.ok) throw new Error("Could not retranslate subtitle line.");
+    if (!response.ok) {
+      const failure = visualFrameId ? await response.json().catch(() => null) : null;
+      throw new Error(typeof failure?.detail === "string" ? failure.detail : "Could not retranslate subtitle line.");
+    }
     const data = await response.json();
     currentJob = data.job;
     lastReviewPayload = "";
     instructionDrafts.delete(lineKey(position));
+    if (visualFrameId && reviewVisualCue?.position === position) reviewVisualCue.attached = false;
     const updatedLine = getLine(currentJob, position);
     if (
       currentFilter === "suspect"
@@ -2367,11 +2508,13 @@ async function retranslateLine() {
     return;
   }
   const instruction = document.getElementById("workspace-instruction")?.value || "";
+  const visual = visualCueState(selectedLine(currentJob));
+  const frameId = visual?.attached ? activeVisualFrame(visual)?.id : "";
   lineActionPending = true;
   updateToolbarState(currentJob);
   renderSide(currentJob);
   try {
-    await retranslateLineAt(selectedPosition, instruction);
+    await retranslateLineAt(selectedPosition, instruction, frameId);
   } finally {
     lineActionPending = false;
     updateToolbarState(currentJob);
@@ -2791,6 +2934,33 @@ document.addEventListener("click", (event) => {
     setTranslationEditorOpen(event.target.getAttribute("aria-expanded") !== "true");
     return;
   }
+  const visualButton = event.target.closest("#workspace-visual-toggle, #workspace-visual-retry, #workspace-visual-previous, #workspace-visual-next");
+  if (visualButton && reviewVisualCue) {
+    const state = reviewVisualCue;
+    if (visualButton.id === "workspace-visual-toggle") {
+      state.open = !state.open;
+      reviewVisualCueOpen = state.open;
+      scheduleReviewUiSave();
+      if (state.open && !state.frames && !state.loading) void loadVisualCues(state, { reveal: true });
+      else {
+        renderSide(currentJob);
+        revealVisualCue();
+      }
+    } else if (visualButton.id === "workspace-visual-retry") {
+      state.retry += 1;
+      document.getElementById("workspace-visual-toggle")?.focus({ preventScroll: true });
+      void loadVisualCues(state);
+    } else {
+      const step = visualButton.id === "workspace-visual-previous" ? -1 : 1;
+      state.index += step;
+      state.attached = false;
+      renderSide(currentJob);
+      if (document.getElementById(visualButton.id)?.disabled) {
+        document.getElementById(step < 0 ? "workspace-visual-next" : "workspace-visual-previous")?.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
   const formatting = event.target.closest("[data-review-format]");
   if (formatting) {
     applyReviewFormatting(formatting.dataset.reviewFormat);
@@ -2903,6 +3073,7 @@ document.addEventListener("click", (event) => {
 });
 
 columnOpenBtn?.addEventListener("click", () => columnDialog?.showModal());
+window.DialogControls?.dismissOnBackdrop(columnDialog);
 selectionModeButton?.addEventListener("click", () => {
   if (!reviewActionBusy() && currentJob) setSelectionMode(!selectionMode);
 });
@@ -3033,6 +3204,23 @@ document.addEventListener("keydown", (event) => {
   updateReviewColumnWidths();
 });
 
+sideBody.addEventListener("change", event => {
+  if (event.target.id !== "workspace-visual-attach" || !activeVisualFrame(reviewVisualCue)) return;
+  reviewVisualCue.attached = event.target.checked;
+  renderSide(currentJob);
+});
+
+sideBody.addEventListener("error", event => {
+  if (event.target.id !== "workspace-visual-image" || !reviewVisualCue) return;
+  const state = reviewVisualCue;
+  state.failedImage = state.frames?.[state.index]?.id || "";
+  state.attached = false;
+  if (["workspace-visual-full", "workspace-visual-attach"].includes(document.activeElement?.id)) {
+    document.getElementById("workspace-visual-toggle")?.focus({ preventScroll: true });
+  }
+  renderSide(currentJob);
+}, true);
+
 function updateSubtitleDraft(line, value) {
   const hasDraft = value !== line.translated_text;
   const key = lineKey(line.position);
@@ -3148,12 +3336,9 @@ snapshotDialog.addEventListener("close", () => {
 snapshotDialog.addEventListener("click", (event) => {
   if (event.target.closest("[data-retry-batch-card]") && openBatchIndex !== null) {
     void loadBatchCard(openBatchIndex);
-    return;
-  }
-  if (event.target === snapshotDialog && snapshotDialog.open) {
-    snapshotDialog.close();
   }
 });
+window.DialogControls?.dismissOnBackdrop(snapshotDialog);
 document.addEventListener("scroll", scheduleReviewScrollSave, { passive: true });
 window.addEventListener("scroll", scheduleReviewScrollSave, { passive: true });
 window.addEventListener("pagehide", saveReviewScrollState, { passive: true });
@@ -3248,9 +3433,7 @@ snapshotDialog.querySelector("form")?.addEventListener("submit", (event) => {
 snapshotDialog.querySelector("[data-dialog-close]")?.addEventListener("click", () => snapshotDialog.close("cancel"));
 reviewConfirmSubmit?.addEventListener("click", () => settleReviewConfirmation(true));
 reviewConfirmCancel?.addEventListener("click", () => settleReviewConfirmation(false));
-reviewConfirmDialog?.addEventListener("click", event => {
-  if (event.target === reviewConfirmDialog && reviewConfirmDialog.open) settleReviewConfirmation(false);
-});
+window.DialogControls?.dismissOnBackdrop(reviewConfirmDialog, () => settleReviewConfirmation(false));
 reviewConfirmDialog?.addEventListener("cancel", event => {
   event.preventDefault();
   settleReviewConfirmation(false);

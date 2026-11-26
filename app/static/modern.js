@@ -128,6 +128,7 @@
       <p class="modern-settings-scope">Translation models, languages, and context options belong to New Translation or the selected job.</p>
     </form>`;
   document.body.append(appSettingsDialog);
+  window.DialogControls?.dismissOnBackdrop(appSettingsDialog);
 
   const THEME_KEY = "ai-subcontext-modern-theme";
   const systemTheme = window.matchMedia("(prefers-color-scheme: light)");
@@ -708,6 +709,7 @@
     toolDeck.querySelector(".modern-defaults-frame")?.setAttribute("aria-hidden", String(view !== "prompt" || !defaultsView));
     jobSettingsPanel.setAttribute("aria-hidden", String(view !== "settings"));
     syncToolVisibility();
+    if (view === "overview" && view !== previousView) window.refreshVisionRails?.(overviewPanel);
     if (updateHash) {
       const nextUrl = new URL(window.location.href);
       if (selectedJob && (["overview", "subtitles", "settings"].includes(view) || (view === "prompt" && !defaultsView))) nextUrl.searchParams.set("job", selectedJob.id);

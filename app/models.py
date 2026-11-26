@@ -154,6 +154,7 @@ class SubtitleValidationIssue(BaseModel):
 class QueuedLineRetranslation(BaseModel):
     position: int
     extra_instruction: str = ""
+    visual_frame_id: str = ""
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
@@ -255,6 +256,7 @@ class UpdateTranslatedLineRequest(BaseModel):
 
 class RetranslateLineRequest(BaseModel):
     extra_instruction: str = ""
+    visual_frame_id: str = Field(default="", max_length=160)
 
 
 class UpdateBatchContextSnapshotRequest(BaseModel):

@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20261125-ux-14" />
-    <link rel="stylesheet" href="/static/modern.css?v=20261125-ux-14" />
+    <link rel="stylesheet" href="/static/app.css?v=20261125-dialogs-9" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261125-dialogs-9" />
   </head>
   <body class="console-page">
     <main class="shell console-shell">
@@ -502,44 +502,66 @@
 
     <dialog id="vision-evidence-dialog" aria-labelledby="vision-evidence-dialog-title">
       <form method="dialog" class="dialog-form vision-evidence-dialog-form">
-        <div class="panel-head">
+        <header class="vision-evidence-header">
           <div>
             <h2 id="vision-evidence-dialog-title">Frame Details</h2>
             <p id="vision-evidence-position" class="job-meta" role="status"></p>
           </div>
-          <div class="actions">
+          <div class="vision-evidence-controls">
             <button type="button" id="vision-evidence-prev" class="ghost">Previous</button>
             <button type="button" id="vision-evidence-next" class="ghost">Next</button>
             <button type="button" data-dialog-close class="ghost">Close</button>
           </div>
-        </div>
+        </header>
         <div id="vision-evidence-dialog-body" class="vision-evidence-dialog-body"></div>
       </form>
     </dialog>
 
     <dialog id="log-dialog" aria-labelledby="log-dialog-title">
-      <form method="dialog" class="dialog-form detail-dialog-form">
-        <div class="panel-head">
+      <form method="dialog" class="dialog-form reading-dialog-form">
+        <header class="reading-dialog-header">
           <div>
-            <div class="mini-eyebrow">Verbose Log</div>
-            <h2 id="log-dialog-title">Job Log</h2>
+            <h2 id="log-dialog-title">Job log</h2>
+            <p id="log-dialog-job" class="reading-dialog-job"></p>
           </div>
-          <button type="button" data-dialog-close class="ghost">Close</button>
+          <div class="reading-dialog-actions">
+            <div class="log-follow-slot"><button type="button" class="ghost log-follow-state" data-log-newest>At newest</button></div>
+            <button type="button" data-dialog-close class="ghost">Close</button>
+          </div>
+        </header>
+        <div class="log-tabs" role="tablist" aria-label="Log sections">
+          <button type="button" role="tab" id="log-tab-events" aria-controls="log-panel-events" aria-selected="true" class="log-tab active" data-log-tab="events">Events <span class="dialog-tab-count" data-log-tab-count></span></button>
+          <button type="button" role="tab" id="log-tab-references" aria-controls="log-panel-references" aria-selected="false" tabindex="-1" class="log-tab" data-log-tab="references">References <span class="dialog-tab-count" data-log-tab-count></span></button>
+          <button type="button" role="tab" id="log-tab-vision" aria-controls="log-panel-vision" aria-selected="false" tabindex="-1" class="log-tab" data-log-tab="vision">Vision <span class="dialog-tab-count" data-log-tab-count></span></button>
+          <button type="button" role="tab" id="log-tab-issues" aria-controls="log-panel-issues" aria-selected="false" tabindex="-1" class="log-tab" data-log-tab="issues">Issues <span class="dialog-tab-count" data-log-tab-count></span></button>
         </div>
-        <div id="log-dialog-body" class="log-dialog-body"></div>
+        <div id="log-dialog-body" class="log-dialog-body" role="region" aria-label="Job log content" tabindex="0"></div>
       </form>
     </dialog>
 
     <dialog id="review-dialog" aria-labelledby="review-dialog-title">
-      <form method="dialog" class="dialog-form review-dialog-form">
-        <div class="panel-head">
+      <form method="dialog" class="dialog-form reading-dialog-form">
+        <header class="reading-dialog-header">
           <div>
-            <div class="mini-eyebrow">Line Review</div>
-            <h2 id="review-dialog-title">Review Lines</h2>
+            <h2 id="review-dialog-title">Quick review</h2>
+            <p id="review-dialog-job" class="reading-dialog-job"></p>
           </div>
-          <button type="button" data-dialog-close class="ghost">Close</button>
+          <div class="reading-dialog-actions">
+            <a id="review-dialog-workspace" class="link-button ghost" href="#subtitles" aria-label="Open in Subtitles">
+              <span class="reading-dialog-wide-label" aria-hidden="true">Open in Subtitles</span>
+              <span class="reading-dialog-short-label" aria-hidden="true">Subtitles</span>
+            </a>
+            <button type="button" data-dialog-close class="ghost">Close</button>
+          </div>
+        </header>
+        <div class="quick-review-filters" role="group" aria-label="Filter review findings">
+          <button type="button" class="review-filter" data-review-filter="all" aria-pressed="true">All <span class="dialog-tab-count" data-review-filter-count></span></button>
+          <button type="button" class="review-filter" data-review-filter="flagged" aria-pressed="false">Flagged <span class="dialog-tab-count" data-review-filter-count></span></button>
+          <button type="button" class="review-filter" data-review-filter="suspect" aria-pressed="false">Suspect <span class="dialog-tab-count" data-review-filter-count></span></button>
+          <button type="button" class="review-filter" data-review-filter="error" aria-pressed="false">Error <span class="dialog-tab-count" data-review-filter-count></span></button>
+          <button type="button" class="review-filter" data-review-filter="fixed" aria-pressed="false">Fixed <span class="dialog-tab-count" data-review-filter-count></span></button>
         </div>
-        <div id="review-dialog-body" class="review-dialog-body"></div>
+        <div id="review-dialog-body" class="review-dialog-body" role="region" aria-label="Review findings" tabindex="0"></div>
       </form>
     </dialog>
 
@@ -561,9 +583,10 @@
       </form>
     </dialog>
 
-    <script src="/static/field_help.js?v=20261125-ux-14"></script>
-    <script src="/static/context_sections.js?v=20261125-ux-14"></script>
-    <script src="/static/app.js?v=20261125-ux-14"></script>
-    <script src="/static/modern.js?v=20261125-ux-14"></script>
+    <script src="/static/field_help.js?v=20261125-dialogs-9"></script>
+    <script src="/static/dialog_controls.js?v=20261125-dialogs-9"></script>
+    <script src="/static/context_sections.js?v=20261125-dialogs-9"></script>
+    <script src="/static/app.js?v=20261125-dialogs-9"></script>
+    <script src="/static/modern.js?v=20261125-dialogs-9"></script>
   </body>
 </html>

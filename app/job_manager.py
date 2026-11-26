@@ -39,6 +39,7 @@ from app.srt_utils import (
     parse_srt_text,
     parse_uploaded_srt,
     strip_ai_disclosure_line,
+    timestamp_to_milliseconds,
 )
 from app.translator import (
     OpenAICompatibleTranslator,
@@ -49,7 +50,7 @@ from app.translator import (
     _looks_like_unchanged_proper_name,
     _validate_translated_batch,
 )
-from app.vision import VideoFrameProvider, build_visual_scene_windows, validate_visual_doubts
+from app.vision import ExtractedVisualFrame, VideoFrameProvider, build_visual_scene_windows, validate_visual_doubts
 
 
 class DuplicateActiveJobError(RuntimeError):
@@ -63,6 +64,10 @@ class VisualContextReuseError(RuntimeError):
 
 
 class LineRetranslationSupersededError(RuntimeError):
+    pass
+
+
+class VisualCueUnavailableError(RuntimeError):
     pass
 
 
@@ -494,6 +499,122 @@ class JobManager:
             and context.start_position <= end_position
         ]
 
+    @staticmethod
+    def _is_scene_frame(frame: VisualFrameRecord) -> bool:
+        return "scene_context" in frame.categories or frame.id.startswith("b-")
+
+    @staticmethod
+    def _recover_scene_frame(scene: VisualSceneContext, frame_id: str) -> VisualFrameRecord | None:
+        # Older jobs kept the newest frame records even though earlier JPEGs
+        # and their IDs in completed scene guides were still saved.
+        prefix = f"b-{scene.scene_index}-t"
+        timestamp = frame_id.removeprefix(prefix)
+        if timestamp == frame_id or not timestamp.isascii() or not timestamp.isdecimal():
+            return None
+        return VisualFrameRecord(
+            id=frame_id,
+            batch_index=scene.scene_index,
+            timestamp_ms=int(timestamp),
+            categories=["scene_context"],
+            status="scene",
+        )
+
+    def visual_frame_path(self, job: TranslationJob, frame: VisualFrameRecord) -> Path:
+        cache_batch = -frame.batch_index if self._is_scene_frame(frame) else frame.batch_index
+        return self.vision.frame_path(job.id, cache_batch, frame.timestamp_ms)
+
+    def get_visual_frame(self, job: TranslationJob, frame_id: str) -> VisualFrameRecord | None:
+        recorded = next((frame for frame in job.visual_frames if frame.id == frame_id), None)
+        if recorded is not None:
+            return recorded
+        for scene in job.visual_scene_contexts:
+            if frame_id in scene.frame_ids:
+                return self._recover_scene_frame(scene, frame_id)
+        return None
+
+    def visual_cue_ranges(self, job: TranslationJob) -> list[list[int]]:
+        positions = {position for frame in job.visual_frames for position in frame.related_positions}
+        ranges = sorted(
+            [(position, position) for position in positions]
+            + [(scene.start_position, scene.end_position) for scene in job.visual_scene_contexts if scene.frame_ids]
+        )
+        merged: list[list[int]] = []
+        for start, end in ranges:
+            if merged and start <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return merged
+
+    def _visual_frames_for_line(
+        self, job: TranslationJob, line: SubtitleLine,
+    ) -> dict[str, tuple[VisualFrameRecord, VisualSceneContext | None]]:
+        scenes = {
+            frame_id: scene
+            for scene in self._visual_contexts_for_lines(job, [line])
+            for frame_id in scene.frame_ids
+        }
+        frames = {
+            frame.id: (frame, scenes.get(frame.id))
+            for frame in job.visual_frames
+            if frame.id in scenes or line.position in frame.related_positions
+        }
+        for frame_id, scene in scenes.items():
+            if frame_id not in frames and (frame := self._recover_scene_frame(scene, frame_id)):
+                frames[frame_id] = (frame, scene)
+        return frames
+
+    @staticmethod
+    def _visual_observation_for_line(frame: VisualFrameRecord, position: int) -> dict[str, str]:
+        detail = next((detail for detail in frame.details if detail.position == position), None)
+        if detail is None:
+            return {}
+        return {"question": detail.question, "answer": detail.answer, "confidence": detail.confidence}
+
+    def line_visual_cues(self, job: TranslationJob, position: int) -> list[dict] | None:
+        source = self._line_by_position(job.original_lines, position)
+        if source is None:
+            return None
+        midpoint = (timestamp_to_milliseconds(source.start_time) + timestamp_to_milliseconds(source.end_time)) // 2
+        frames = sorted(
+            self._visual_frames_for_line(job, source).values(),
+            key=lambda item: (
+                self._is_scene_frame(item[0]),
+                abs(item[0].timestamp_ms - midpoint),
+                item[0].timestamp_ms,
+            ),
+        )
+        return [
+            {
+                "id": frame.id,
+                "timestamp_ms": frame.timestamp_ms,
+                "kind": "scene" if self._is_scene_frame(frame) else "line",
+                "scene_summary": scene.summary if scene else "",
+                "observation": self._visual_observation_for_line(frame, position),
+                "available": self.visual_frame_path(job, frame).is_file(),
+            }
+            for frame, scene in frames
+        ]
+
+    def _line_visual_input(
+        self, job: TranslationJob, source: SubtitleLine, frame_id: str,
+    ) -> tuple[ExtractedVisualFrame, dict]:
+        selected = self._visual_frames_for_line(job, source).get(frame_id)
+        if selected is not None:
+            frame, scene = selected
+            path = self.visual_frame_path(job, frame)
+            if path.is_file():
+                evidence = {}
+                if scene and scene.summary:
+                    evidence["scene_summary"] = scene.summary
+                observation = self._visual_observation_for_line(frame, source.position)
+                if observation.get("answer"):
+                    evidence["observation"] = observation
+                return ExtractedVisualFrame(frame.id, path, frame.timestamp_ms, [source.position]), evidence
+        raise VisualCueUnavailableError(
+            "This frame is unavailable for the selected subtitle. Choose another frame or turn off the frame option."
+        )
+
     async def _build_visual_scene_contexts(self, job: TranslationJob) -> None:
         scenes = build_visual_scene_windows(job.original_lines)
         if not scenes:
@@ -524,8 +645,8 @@ class JobManager:
                     frame_count=job.settings.visual_scene_frames,
                     max_side=job.settings.visual_scene_frame_max_side,
                 )
+                existing = {item.id: item for item in job.visual_frames}
                 for frame in frames:
-                    existing = {item.id: item for item in job.visual_frames}
                     existing[frame.id] = VisualFrameRecord(
                         id=frame.id,
                         batch_index=scene.scene_index,
@@ -534,10 +655,10 @@ class JobManager:
                         categories=["scene_context"],
                         status="pending",
                     )
-                    job.visual_frames = sorted(
-                        existing.values(),
-                        key=lambda item: (item.timestamp_ms, item.batch_index),
-                    )[-240:]
+                job.visual_frames = sorted(
+                    existing.values(),
+                    key=lambda item: (item.timestamp_ms, item.batch_index),
+                )
                 self._save_state()
                 context = await self.translator.analyze_visual_scene(
                     job.settings,
@@ -646,7 +767,7 @@ class JobManager:
         job.visual_frames = sorted(
             existing.values(),
             key=lambda frame: (frame.timestamp_ms, frame.batch_index),
-        )[-240:]
+        )
 
     def _merge_validation_issues(self, job: TranslationJob, issues) -> None:
         if not issues:
@@ -1094,16 +1215,25 @@ class JobManager:
         job_id: str,
         position: int,
         extra_instruction: str = "",
+        *,
+        visual_frame_id: str = "",
     ) -> tuple[TranslationJob, bool] | None:
         job = self.jobs.get(job_id)
         if not job:
             return None
-        if self._line_by_position(job.original_lines, position) is None:
+        source = self._line_by_position(job.original_lines, position)
+        if source is None:
             return None
 
         normalized_instruction = extra_instruction.strip()
         if job.status in {JobStatus.PROCESSING, JobStatus.QUEUED}:
-            pending = QueuedLineRetranslation(position=position, extra_instruction=normalized_instruction)
+            if visual_frame_id:
+                self._line_visual_input(job, source, visual_frame_id)
+            pending = QueuedLineRetranslation(
+                position=position,
+                extra_instruction=normalized_instruction,
+                visual_frame_id=visual_frame_id,
+            )
             for index, request in enumerate(job.pending_retranslations):
                 if request.position == position:
                     job.pending_retranslations[index] = pending
@@ -1114,14 +1244,17 @@ class JobManager:
                 job,
                 "info",
                 f"Queued retranslation for line {position + 1}"
-                + (" with extra instruction" if normalized_instruction else ""),
+                + (" with extra instruction" if normalized_instruction else "")
+                + (" with a visual frame" if visual_frame_id else ""),
                 save=False,
             )
             job.message = f"Queued retranslation for line {position + 1}"
             self._save_state()
             return job, True
 
-        applied = await self._run_line_retranslation(job, position, normalized_instruction, trigger="manual")
+        applied = await self._run_line_retranslation(
+            job, position, normalized_instruction, trigger="manual", visual_frame_id=visual_frame_id,
+        )
         self._save_state()
         if not applied:
             raise LineRetranslationSupersededError("The subtitle changed while retranslation was running.")
@@ -1133,18 +1266,32 @@ class JobManager:
         position: int,
         extra_instruction: str = "",
         trigger: str = "manual",
+        *,
+        visual_frame_id: str = "",
     ) -> bool:
         source_line = self._line_by_position(job.original_lines, position)
         if source_line is None:
             raise ValueError(f"Subtitle line {position + 1} not found")
         saved_line = self._line_by_position(job.translated_lines, position)
         translated_line = saved_line if saved_line is not None else source_line.model_copy(update={"text": ""})
+        visual_options = {}
+        if visual_frame_id:
+            frame, evidence = self._line_visual_input(job, source_line, visual_frame_id)
+            try:
+                frame_image = frame.as_data_url()
+            except OSError as exc:
+                raise VisualCueUnavailableError("The visual frame could not be read. Choose another frame or turn off the frame option.") from exc
+            visual_options = {
+                "visual_frame_data_url": frame_image,
+                "visual_evidence": {"timestamp_ms": frame.timestamp_ms, **evidence},
+            }
 
         self._append_log(
             job,
             "info",
             f"Running retranslation for line {position + 1}"
             + (" with extra instruction" if extra_instruction else "")
+            + (" with a visual frame" if visual_frame_id else "")
             + (f" ({trigger})" if trigger else ""),
             save=False,
         )
@@ -1156,6 +1303,7 @@ class JobManager:
             reference_subtitles=self._reference_payload_for_positions(job, [position]).get(position, []),
             extra_instruction=extra_instruction,
             log_event=lambda level, message: self._append_log(job, level, message, save=False),
+            **visual_options,
         )
         if self.jobs.get(job.id) is not job:
             return False
@@ -1199,7 +1347,10 @@ class JobManager:
         while job.pending_retranslations and not (job.job_kind == "review" and job.pause_requested):
             request = job.pending_retranslations[0]
             try:
-                await self._run_line_retranslation(job, request.position, request.extra_instruction, trigger=trigger)
+                await self._run_line_retranslation(
+                    job, request.position, request.extra_instruction,
+                    trigger=trigger, visual_frame_id=request.visual_frame_id,
+                )
             except Exception as exc:
                 self._append_log(job, "warn", f"Queued retranslation of line {request.position + 1} failed: {exc}", save=False)
             job.pending_retranslations = [item for item in job.pending_retranslations if item is not request]

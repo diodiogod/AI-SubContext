@@ -1979,9 +1979,6 @@ body[data-modern-theme="light"] :is(.detail-dialog-body, .log-dialog-body, .revi
   color: var(--text);
   background: #f5f8f8;
 }
-body[data-modern-theme="light"] .log-tabs {
-  background: linear-gradient(180deg, rgba(245, 248, 248, 0.98), rgba(245, 248, 248, 0.90));
-}
 body[data-modern-theme="light"] .vision-timeline {
   color: var(--text);
   background: #f4f7f8;
@@ -1994,24 +1991,6 @@ body.modern-ui .log-tab.active {
   box-shadow: none;
 }
 body.modern-ui .log-overview { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-body.modern-ui #log-dialog .panel-head > div:first-child { min-width: 0; }
-body.modern-ui #log-dialog h2 { font-size: 1.3rem; }
-.modern-dialog-subtitle {
-  margin-top: 5px;
-  color: var(--modern-muted);
-  font-size: .78rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-body:is(.modern-ui, .modern-embedded-tool) :is(#context-dialog, #snapshot-dialog, #review-snapshot-dialog) {
-  max-height: calc(100dvh - 40px);
-  overflow: hidden;
-}
-body:is(.modern-ui, .modern-embedded-tool) :is(#context-dialog, #snapshot-dialog, #review-snapshot-dialog) .snapshot-dialog-form {
-  max-height: calc(100dvh - 40px);
-  grid-template-rows: auto minmax(0, 1fr) auto;
-}
 body:is(.modern-ui, .modern-embedded-tool) :is(#context-dialog, #snapshot-dialog, #review-snapshot-dialog) h2 { font-size: 1.3rem; }
 .modern-context-draft { margin-right: auto; color: var(--modern-muted); font-size: .78rem; align-self: center; }
 .modern-context-draft[data-dirty="true"] { color: var(--accent-2, #ba924d); }
@@ -2069,6 +2048,58 @@ body[data-modern-theme]:is(.modern-ui, .modern-embedded-tool) .modern-context-na
     padding: 4px 0 8px;
   }
   .modern-context-nav button { min-height: 36px; padding: 6px; }
+}
+@media (max-height: 460px) {
+  body:is(.modern-ui, .modern-embedded-tool) :is(#context-dialog, #snapshot-dialog, #review-snapshot-dialog) {
+    height: calc(100dvh - 12px);
+    max-height: none;
+  }
+  body:is(.modern-ui, .modern-embedded-tool) :is(#context-dialog, #snapshot-dialog, #review-snapshot-dialog) .snapshot-dialog-form {
+    max-height: none;
+    gap: 0.4rem;
+    padding: 0.6rem;
+  }
+  .snapshot-dialog-form > .panel-head {
+    gap: 0.45rem;
+    margin: 0;
+  }
+  .snapshot-dialog-form > .panel-head > :first-child { min-width: 0; }
+  body:is(.modern-ui, .modern-embedded-tool) :is(#context-dialog, #snapshot-dialog, #review-snapshot-dialog) h2 {
+    font-size: 1.04rem;
+  }
+  .snapshot-dialog-form > .panel-head button,
+  .snapshot-dialog-form > .actions button {
+    min-height: 36px;
+    padding: 0.25rem 0.42rem;
+    font-size: 0.76rem;
+    line-height: 1.15;
+  }
+  .snapshot-dialog-form > .actions { gap: 0.35rem; }
+  .snapshot-dialog-form > .actions button { flex: 1 1 0; min-width: 0; }
+  .snapshot-dialog-form > .actions .modern-context-draft { flex: 0 0 100%; margin: 0; }
+  .snapshot-dialog-form .modern-context-nav {
+    display: flex;
+    gap: 0.3rem;
+    padding: 0.2rem 0 0.45rem;
+    margin-bottom: 0.4rem;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  .snapshot-dialog-form .modern-context-nav button {
+    flex: 0 0 auto;
+    min-height: 34px;
+    padding: 0.3rem 0.46rem;
+    font-size: 0.76rem;
+  }
+  .snapshot-dialog-form .modern-context-nav:is(:hover, :focus-within) {
+    scrollbar-color: var(--dialog-scroll-thumb) transparent;
+  }
+}
+@media (max-height: 460px) and (hover: none) {
+  .snapshot-dialog-form .modern-context-nav {
+    scrollbar-color: var(--dialog-scroll-thumb) transparent;
+  }
 }
 @media (max-width: 700px) {
   body.modern-ui .log-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -2308,14 +2339,6 @@ body.modern-ui[data-modern-theme="light"] .vision-timeline-stats .failed {
 body.modern-ui[data-modern-theme="light"] .validation-stat.is-progress strong {
   color: #2f6c8c;
 }
-body.modern-ui[data-modern-theme="light"] .vision-evidence-image figcaption {
-  color: #d7e2e5;
-  background: rgba(7, 18, 25, 0.88);
-}
-body.modern-ui[data-modern-theme="light"] .vision-evidence-image {
-  color: #d7e2e5;
-}
-body.modern-ui .vision-evidence-image figcaption { overflow-wrap: anywhere; }
 body.modern-ui .vision-evidence-field strong { font-weight: 450; line-height: 1.55; }
 body.modern-ui[data-modern-theme="light"][data-modern-view="setup"] .workflow-steps span {
   color: #60727b;

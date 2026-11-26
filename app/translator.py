@@ -2810,6 +2810,9 @@ class OpenAICompatibleTranslator:
         extra_instruction: str = "",
         batch_index: int | None = None,
         log_event: LogEvent | None = None,
+        *,
+        visual_frame_data_url: str = "",
+        visual_evidence: dict[str, Any] | None = None,
     ) -> tuple[SubtitleLine, BatchProcessingStats]:
         instruction_parts = [
             _effective_prompt(settings, "prompt_line_revision_system", DEFAULT_LINE_REVISION_SYSTEM_PROMPT)
@@ -2820,6 +2823,12 @@ class OpenAICompatibleTranslator:
         )
         if reference_instruction:
             instruction_parts.append(reference_instruction)
+        if visual_frame_data_url:
+            instruction_parts.append(
+                "Use the attached video frame only when it visibly clarifies the source subtitle. "
+                "The frame can come from a nearby moment in the scene. Treat saved notes as tentative, "
+                "keep the source dialogue authoritative, and do not invent dialogue, identity, or actions from the image."
+            )
         if extra_instruction.strip():
             instruction_parts.append(
                 "Additional instruction: "
@@ -2849,6 +2858,24 @@ class OpenAICompatibleTranslator:
                 for reference in reference_subtitles
             ]
 
+        user_payload = {
+            "title": settings.title,
+            **_language_prompt_payload(settings),
+            "session_context": session_context.model_dump() if session_context else {},
+            "line": line_payload,
+        }
+        if visual_frame_data_url:
+            user_payload["visual_evidence"] = {
+                "source_start_time": source_line.start_time,
+                "source_end_time": source_line.end_time,
+                **(visual_evidence or {}),
+            }
+        user_content: str | list[dict[str, Any]] = json.dumps(user_payload, ensure_ascii=False)
+        if visual_frame_data_url:
+            user_content = [
+                {"type": "text", "text": user_content},
+                {"type": "image_url", "image_url": {"url": visual_frame_data_url}},
+            ]
         messages = [
             {
                 "role": "system",
@@ -2856,15 +2883,7 @@ class OpenAICompatibleTranslator:
             },
             {
                 "role": "user",
-                "content": json.dumps(
-                    {
-                        "title": settings.title,
-                        **_language_prompt_payload(settings),
-                        "session_context": session_context.model_dump() if session_context else {},
-                        "line": line_payload,
-                    },
-                    ensure_ascii=False,
-                ),
+                "content": user_content,
             },
         ]
         if log_event:

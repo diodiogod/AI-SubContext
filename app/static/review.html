@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20261125-ux-14" />
-    <link rel="stylesheet" href="/static/modern.css?v=20261125-ux-14" />
+    <link rel="stylesheet" href="/static/app.css?v=20261125-dialogs-9" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261125-dialogs-9" />
   </head>
   <body class="tool-page review-page">
     <main class="shell review-shell tool-shell">
@@ -145,35 +145,37 @@
           <h2 id="review-column-title">Subtitle columns</h2>
           <button type="submit" class="ghost" autofocus>Done</button>
         </div>
-        <label class="review-column-view">
-          <input type="checkbox" id="review-narrow-table" />
-          Use a scrollable table on narrow screens
-        </label>
-        <label class="review-column-view">
-          <input type="checkbox" id="review-fit-subtitle" checked />
-          Fit Subtitle column to available width
-        </label>
-        <label class="review-page-size">
-          Lines per page
-          <select id="review-page-size">
-            <option value="50">50</option>
-            <option value="150" selected>150</option>
-            <option value="300">300</option>
-            <option value="0">Show all</option>
-          </select>
-        </label>
-        <label class="review-column-view">
-          <input type="checkbox" id="review-advance-after-edit" checked />
-          Advance after saving or retranslating a line
-        </label>
-        <div class="review-column-view review-dialog-density">
-          <span>Row density</span>
-          <div class="review-density-control" role="group" aria-label="Subtitle row density">
-            <button type="button" data-review-density="compact" aria-pressed="false">Compact</button>
-            <button type="button" data-review-density="comfortable" aria-pressed="true">Comfortable</button>
+        <div class="review-column-content" role="region" aria-label="Column and layout options" tabindex="0">
+          <label class="review-column-view">
+            <input type="checkbox" id="review-narrow-table" />
+            Use a scrollable table on narrow screens
+          </label>
+          <label class="review-column-view">
+            <input type="checkbox" id="review-fit-subtitle" checked />
+            Fit Subtitle column to available width
+          </label>
+          <label class="review-page-size">
+            Lines per page
+            <select id="review-page-size">
+              <option value="50">50</option>
+              <option value="150" selected>150</option>
+              <option value="300">300</option>
+              <option value="0">Show all</option>
+            </select>
+          </label>
+          <label class="review-column-view">
+            <input type="checkbox" id="review-advance-after-edit" checked />
+            Advance after saving or retranslating a line
+          </label>
+          <div class="review-column-view review-dialog-density">
+            <span>Row density</span>
+            <div class="review-density-control" role="group" aria-label="Subtitle row density">
+              <button type="button" data-review-density="compact" aria-pressed="false">Compact</button>
+              <button type="button" data-review-density="comfortable" aria-pressed="true">Comfortable</button>
+            </div>
           </div>
+          <div id="review-column-controls" class="review-column-controls"></div>
         </div>
-        <div id="review-column-controls" class="review-column-controls"></div>
         <button type="button" id="review-column-reset" class="ghost">Reset layout</button>
       </form>
     </dialog>
@@ -210,8 +212,9 @@
       </form>
     </dialog>
 
-    <script src="/static/context_sections.js?v=20261125-ux-14"></script>
-    <script src="/static/review.js?v=20261125-ux-14"></script>
-    <script src="/static/modern_shell.js?v=20261125-ux-14"></script>
+    <script src="/static/context_sections.js?v=20261125-dialogs-9"></script>
+    <script src="/static/dialog_controls.js?v=20261125-dialogs-9"></script>
+    <script src="/static/review.js?v=20261125-dialogs-9"></script>
+    <script src="/static/modern_shell.js?v=20261125-dialogs-9"></script>
   </body>
   </html>
