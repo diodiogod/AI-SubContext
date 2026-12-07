@@ -750,6 +750,7 @@ function compactReasonLabel(reason) {
     manual_fix: "Manual",
     manual_retranslation: "Manual Retry",
     retry_fixed: "Retry Fixed",
+    ambiguous_language: "Inconclusive Language",
     isolated_retry: "Retry Fixed",
     validator_language_mismatch: "Lang Mismatch",
     formatting_mismatch: "Formatting",

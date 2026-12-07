@@ -67,6 +67,10 @@ const translatedDropZone = document.getElementById("translated-drop-zone");
 const videoDropZone = document.getElementById("video-file-picker");
 const selectedFile = document.getElementById("selected-file");
 const sourceSubtitleInfo = document.getElementById("source-subtitle-info");
+const sourceLanguageInput = document.getElementById("source_language");
+const sourceLanguageWarning = document.getElementById("source-language-warning");
+let sourceLanguageCheck = null;
+let sourceLanguageTimer = null;
 const selectedTranslatedFile = document.getElementById("selected-translated-file");
 const selectedVideoFile = document.getElementById("selected-video-file");
 const selectedLocalVideo = document.getElementById("selected-local-video");
@@ -1464,6 +1468,35 @@ function updateSelectedFileLabel() {
     sourceSubtitleTextStats = null;
   }
   void refreshInitialCardEstimate();
+  scheduleSourceLanguageCheck();
+}
+
+function scheduleSourceLanguageCheck() {
+  if (!sourceLanguageWarning) return;
+  window.clearTimeout(sourceLanguageTimer);
+  sourceLanguageCheck?.abort();
+  sourceLanguageWarning.hidden = true;
+  sourceLanguageWarning.textContent = "";
+  const file = fileInput.files[0];
+  const language = sourceLanguageInput?.value.trim();
+  if (!file || !language) return;
+  const controller = new AbortController();
+  sourceLanguageCheck = controller;
+  sourceLanguageTimer = window.setTimeout(async () => {
+    const data = new FormData();
+    data.set("file", file);
+    data.set("source_language", language);
+    try {
+      const response = await fetch("/api/subtitles/source-language", { method: "POST", body: data, signal: controller.signal });
+      if (!response.ok) return;
+      const { language_mismatch: detected } = await response.json();
+      if (!detected || controller.signal.aborted) return;
+      sourceLanguageWarning.textContent = `The subtitles appear to be ${detected}. The selected source language is ${language}.`;
+      sourceLanguageWarning.hidden = false;
+    } catch (_) {
+      // The check is advisory. The upload path validates the file itself.
+    }
+  }, 250);
 }
 
 function renderSourceSubtitleInfo(file, stats) {
@@ -3693,8 +3726,31 @@ function setLogTab(tab) {
   scheduleConsoleUiSave();
 }
 
+function renderBatchModelAttempts(snapshots, open) {
+  const batches = (snapshots || []).filter(batch => batch.model_attempts?.length);
+  if (!batches.length) return "";
+  return `<details class="log-section" data-model-attempts ${open ? "open" : ""}>
+    <summary>Batch requests</summary>
+    ${batches.map(batch => `<div class="log-entry">
+      <strong>Batch ${escapeHtml(String(batch.batch_index))}</strong>
+      ${batch.model_attempts.map(attempt => {
+        const stage = { initial: "First pass", retry: "Retry", isolated: "Single-cue retry" }[attempt.stage];
+        const notes = [stage, `${attempt.requested_cues} requested`];
+        if (attempt.missing_cues != null) notes.push(`${attempt.missing_cues} missing`);
+        if (attempt.finish_reason) notes.push(`Stop ${attempt.finish_reason}`);
+        if (attempt.completion_tokens != null) notes.push(`${attempt.completion_tokens}/${attempt.output_token_limit} output tokens`);
+        else if (attempt.output_token_limit != null) notes.push(`${attempt.output_token_limit} max output tokens`);
+        if (attempt.response_invalid) notes.push("Unusable reply");
+        if (attempt.timed_out) notes.push("Timed out");
+        return `<div>${escapeHtml(notes.join(" · "))}</div>`;
+      }).join("")}
+    </div>`).join("")}
+  </details>`;
+}
+
 function renderLogDialog(job, options = {}) {
   if (!job || !logDialogJob || !logDialogBody) return;
+  const attemptsOpen = displayedLogJob?.id === job.id && logDialogBody.querySelector("[data-model-attempts]")?.open;
   displayedLogJob = job;
   captureVisionRailScrolls(logDialogBody);
   const savedReading = options.restoreReading ? logDialogReadingState.get(job.id) : null;
@@ -3755,6 +3811,7 @@ function renderLogDialog(job, options = {}) {
     </div>
     ${renderRuntimeActivity(job)}
     <section role="tabpanel" id="log-panel-events" aria-labelledby="log-tab-events" class="log-tab-panel ${activeTab === "events" ? "active" : ""}" data-log-panel="events" ${activeTab === "events" ? "" : "hidden"}>
+      ${renderBatchModelAttempts(job.batch_context_snapshots, attemptsOpen)}
       <div class="log-section">
         <div class="log-event-tools">
           <input type="search" id="log-event-search" aria-label="Search log events" placeholder="Search messages or batches" autocomplete="off" value="${escapeHtml(eventFilter.query || "")}" />
@@ -5878,6 +5935,7 @@ for (const dismissibleDialog of [dialog, detailDialog, visionEvidenceDialog, log
   }
 }
 fileInput.addEventListener("change", acceptSelectedSourceFile);
+sourceLanguageInput?.addEventListener("input", scheduleSourceLanguageCheck);
 translatedFileInput.addEventListener("change", updateSelectedTranslatedFileLabel);
 videoFileInput?.addEventListener("change", acceptSelectedVideo);
 for (const [buttonId, input] of [
@@ -5898,6 +5956,7 @@ document.getElementById("swap-languages")?.addEventListener("click", () => {
   const source = document.getElementById("source_language");
   const target = document.getElementById("target_language");
   [source.value, target.value] = [target.value, source.value];
+  scheduleSourceLanguageCheck();
   saveSettings();
   const hasTips = document.getElementById("target_language_tips")?.value.trim();
   const detail = hasTips ? "Check the target language tips for the new direction." : "";

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -147,6 +147,7 @@ class SubtitleValidationIssue(BaseModel):
     source_text: str = ""
     translated_text: str = ""
     reason_codes: list[str] = Field(default_factory=list)
+    original_reason_codes: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     batch_index: int | None = None
 
@@ -158,6 +159,21 @@ class QueuedLineRetranslation(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
+class BatchModelAttempt(BaseModel):
+    stage: Literal["initial", "retry", "isolated"]
+    requested_cues: int
+    missing_cues: int | None = None
+    finish_reason: str | None = None
+    completion_tokens: int | None = None
+    output_token_limit: int | None = None
+    response_invalid: bool = False
+    timed_out: bool = False
+
+    @property
+    def needs_response_recovery(self) -> bool:
+        return self.response_invalid or self.finish_reason == "length"
+
+
 class BatchContextSnapshot(BaseModel):
     batch_index: int
     start_position: int
@@ -165,6 +181,8 @@ class BatchContextSnapshot(BaseModel):
     input_context: SessionContext | None = None
     input_context_edited: bool = False
     output_context: SessionContext | None = None
+    model_attempts: list[BatchModelAttempt] = Field(default_factory=list)
+    pending_response_positions: list[int] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 

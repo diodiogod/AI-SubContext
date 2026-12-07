@@ -1,6 +1,7 @@
 """Job controls must work before the scheduled worker starts."""
 
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -11,7 +12,7 @@ from pydantic import ValidationError
 from app.config import TranslationSettings
 from app.job_manager import JobManager
 from app.models import JobStatus, SessionContext, SubtitleValidationIssue
-from app.translator import BatchProcessingStats
+from app.translator import BatchProcessingStats, ModelResponseError
 
 
 SOURCE_SRT = "1\n00:00:01,000 --> 00:00:02,000\nHello there.\n"
@@ -34,6 +35,64 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def create_job(self):
         return self.manager.create_job("sample.srt", "Sample", SOURCE_SRT, self.settings)
+
+    async def test_exhausted_response_recovery_persists_and_resumes_only_missing_cues(self):
+        source = (SOURCE_SRT + "\n2\n00:00:03,000 --> 00:00:04,000\nTake this with you.\n"
+                  "\n3\n00:00:05,000 --> 00:00:06,000\nRemove this cue.\n")
+        expected = {0: "Olá, tudo bem?", 1: "Leve isto com você."}
+        requests = []
+        resuming = False
+
+        async def chat(_settings, messages, schema_name, schema, log_event=None, attempt=None):
+            payload = json.loads(messages[-1]["content"])
+            positions = (
+                [line["position"] for line in payload["lines"]]
+                if "lines" in payload else [payload["line"]["position"]]
+            )
+            requests.append((schema_name, positions))
+            if not resuming and attempt.stage == "initial":
+                attempt.finish_reason = "length"
+                attempt.output_token_limit = attempt.completion_tokens = 1800
+                return {"translations": [{"position": 0, "text": expected[0]}]}
+            if not resuming:
+                raise ModelResponseError("No JSON object found in model response")
+            self.assertEqual(positions, [1])
+            self.assertNotIn("state_update", schema["properties"])
+            return {"translations": [{"position": 1, "text": expected[1]}]}
+
+        with patch.object(self.manager.translator, "_chat_json", side_effect=chat):
+            job = self.manager.create_job("clip.srt", "Clip", source, self.settings)
+            await self.manager.tasks[job.id]
+
+        self.assertEqual(job.status, JobStatus.FAILED)
+        self.assertIn("ran out of recovery attempts", job.error)
+        self.assertEqual(job.current_batch, 0)
+        self.assertEqual(job.translated_lines[0].text, expected[0])
+        self.assertEqual(job.batch_context_snapshots[0].pending_response_positions, [1, 2])
+        self.assertEqual(job.validation_stats.error_subtitles, 2)
+        self.manager.update_translated_line(job.id, 2, "", "remove")
+        for number in range(405):
+            self.manager._append_log(job, "info", f"Later event {number}", save=False)
+        self.manager._save_state()
+        with patch.object(JobManager, "_default_state_file", return_value=self.state_file):
+            manager = JobManager()
+        recovered = manager.get_job(job.id)
+        attempts = recovered.batch_context_snapshots[0].model_attempts
+        self.assertEqual((attempts[0].finish_reason, attempts[0].missing_cues), ("length", 2))
+        self.assertTrue(any(attempt.response_invalid for attempt in attempts))
+
+        resuming = True
+        with patch.object(manager.translator, "_chat_json", side_effect=chat):
+            self.assertTrue(manager.resume(job.id))
+            await manager.tasks[job.id]
+
+        self.assertEqual(recovered.status, JobStatus.COMPLETED)
+        self.assertEqual([line.text for line in recovered.translated_lines], [*expected.values(), ""])
+        self.assertEqual(recovered.batch_context_snapshots[0].pending_response_positions, [])
+        self.assertEqual(len(recovered.batch_context_snapshots[0].model_attempts), len(attempts) + 1)
+        self.assertEqual(recovered.validation_stats.error_subtitles, 0)
+        self.assertEqual(recovered.validation_stats.auto_fixed_subtitles, 1)
+        self.assertIn("missing_output", next(issue for issue in recovered.validation_issues if issue.position == 1).original_reason_codes)
 
     def test_failed_state_write_keeps_the_saved_file_and_cleans_temporary_data(self):
         self.manager._save_state()

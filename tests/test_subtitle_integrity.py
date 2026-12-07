@@ -16,6 +16,7 @@ from app.subtitle_formatting import (
 )
 from app.translator import (
     OpenAICompatibleTranslator,
+    ModelResponseError,
     _extract_json_blob,
     _looks_like_ambiguous_unchanged_fragment,
     _looks_like_unchanged_proper_name,
@@ -208,6 +209,61 @@ class SubtitleFormattingTests(unittest.TestCase):
             _translation_item_text(payload["translations"][0]),
             "Sorrindo de um jeito enorme[[SUBBR_0]]como uma torcedora ciborgue",
         )
+
+    def test_malformed_targeted_reply_is_split_with_read_only_context(self) -> None:
+        translator = OpenAICompatibleTranslator()
+        config = settings().model_copy(update={"structured_context": True})
+        context = SessionContext(scene_context="Already established.")
+        source = [SubtitleLine(position=p, text="This is the cue source.") for p in range(3)]
+        translated = ["O documento chegou.", "A equipe precisa sair.", "A próxima está pronta."]
+        requested = []
+
+        async def fake_chat(_config, messages, _schema_name, schema, **options):
+            payload = json.loads(messages[-1]["content"])
+            positions = [line["position"] for line in payload["lines"]]
+            requested.append(positions)
+            self.assertEqual(payload["session_context"]["scene_context"], context.scene_context)
+            if options["attempt"].stage == "initial":
+                return {"translations": [{"position": 0, "text": translated[0]}]}
+            self.assertNotIn("state_update", schema["properties"])
+            if len(positions) == 2:
+                raise ModelResponseError("Empty JSON reply")
+            return {"translations": [{"position": positions[0], "text": translated[positions[0]]}]}
+
+        with patch.object(translator, "_chat_json", side_effect=fake_chat):
+            lines, _, stats = asyncio.run(translator.translate_batch(config, source, context))
+        self.assertEqual(requested, [[0, 1, 2], [1, 2], [1], [2]])
+        self.assertEqual([line.text for line in lines], translated)
+        self.assertEqual(stats.fixed_count, 2)
+        self.assertTrue(stats.model_attempts[1].response_invalid)
+
+    def test_shared_spanish_portuguese_words_use_nearby_output_as_evidence(self) -> None:
+        config = settings().model_copy(update={"source_language": "es"})
+        source = [SubtitleLine(position=0, text="Cuidado, está vivo.")]
+        translated = [SubtitleLine(position=0, text="Cuidado, ele está vivo.")]
+        with patch("app.translator._detect_language_code", side_effect=lambda text: "pt" if "nossa" in text else "es"):
+            weak = _validate_translated_batch(config, source, translated)
+            supported = _validate_translated_batch(config, source, translated, nearby_translation="A nossa equipe está chegando agora.")
+
+        self.assertFalse(weak.failed)
+        self.assertEqual(weak.weak_language_positions, [0])
+        self.assertEqual(supported.suspicious_positions, [])
+        blank = _validate_translated_batch(config, source, [SubtitleLine(position=0, text="")])
+        self.assertTrue(blank.failed)
+
+    def test_deferred_shared_phrase_is_not_counted_as_fixed(self) -> None:
+        translator = OpenAICompatibleTranslator()
+        config = settings().model_copy(update={"source_language": "es"})
+        first = SubtitleLine(position=0, text="Todos juntos.")
+        second = SubtitleLine(position=1, text="Te acompaño al palacio.")
+        first_pass = ([first.model_copy(update={"text": ""}), second.model_copy(update={"text": "Vou com você ao palácio."})], None, [])
+        with patch.object(translator, "_translate_batch_once", side_effect=[first_pass, ([first], None, [])]), patch(
+            "app.translator._detect_language_code", return_value="pt"
+        ):
+            _, _, stats = asyncio.run(translator.translate_batch(config, [first, second], None))
+
+        self.assertEqual(stats.fixed_count, 0)
+        self.assertEqual([(issue.position, issue.status) for issue in stats.issues], [(0, "suspect")])
 
     def test_translation_text_accepts_common_model_aliases(self) -> None:
         self.assertEqual(

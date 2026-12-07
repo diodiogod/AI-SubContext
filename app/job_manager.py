@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 
 from app.models import (
     BatchContextSnapshot,
+    BatchModelAttempt,
     BatchTimingSample,
     JobLogEntry,
     JobStatus,
@@ -42,6 +43,8 @@ from app.srt_utils import (
     timestamp_to_milliseconds,
 )
 from app.translator import (
+    BatchProcessingStats,
+    ModelResponseError,
     OpenAICompatibleTranslator,
     ReviewPauseRequested,
     TranslationStopRequested,
@@ -128,13 +131,10 @@ class JobManager:
                 )
             )
             if false_positive:
-                if issue.status == "error" and job.validation_stats.error_subtitles > 0:
-                    job.validation_stats.error_subtitles -= 1
-                elif issue.status == "suspect" and job.validation_stats.suspicious_subtitles > 0:
-                    job.validation_stats.suspicious_subtitles -= 1
                 continue
             retained_issues.append(issue)
         job.validation_issues = retained_issues
+        self._sync_validation_counts(job)
 
         for frame in job.visual_frames:
             if frame.status == "pending":
@@ -259,15 +259,21 @@ class JobManager:
             self._save_state()
 
     def _apply_validation_stats(self, job: TranslationJob, stats, manual_positions: set[int]) -> None:
-        issues = list(getattr(stats, "issues", []) or [])
-        skipped = Counter(issue.status for issue in issues if issue.position in manual_positions)
-        job.validation_stats.suspicious_subtitles += max(0, int(getattr(stats, "suspicious_count", 0) or 0) - skipped["suspect"])
-        job.validation_stats.auto_fixed_subtitles += max(0, int(getattr(stats, "fixed_count", 0) or 0) - skipped["auto_fixed"])
-        job.validation_stats.manual_fixed_subtitles += int(getattr(stats, "manual_fixed_count", 0) or 0)
-        job.validation_stats.error_subtitles += max(0, int(getattr(stats, "error_count", 0) or 0) - skipped["error"])
+        issues = [issue for issue in stats.issues if issue.position not in manual_positions]
+        resolved_positions = set(job.active_batch_positions) - manual_positions - {issue.position for issue in issues}
+        job.validation_issues = [issue for issue in job.validation_issues if issue.position not in resolved_positions]
         job.validation_stats.retried_batches += int(getattr(stats, "retried_batches", 0) or 0)
         job.validation_stats.split_batches += int(getattr(stats, "split_batches", 0) or 0)
-        self._merge_validation_issues(job, [issue for issue in issues if issue.position not in manual_positions])
+        self._merge_validation_issues(job, issues)
+        self._sync_validation_counts(job)
+
+    @staticmethod
+    def _sync_validation_counts(job: TranslationJob) -> None:
+        counts = Counter(issue.status for issue in job.validation_issues)
+        job.validation_stats.suspicious_subtitles = counts["suspect"]
+        job.validation_stats.error_subtitles = counts["error"]
+        job.validation_stats.auto_fixed_subtitles = counts["auto_fixed"]
+        job.validation_stats.manual_fixed_subtitles = counts["manual_fixed"]
 
     def _merge_batch_lines(self, job: TranslationJob, lines: list[SubtitleLine]) -> set[int]:
         manual_positions = {issue.position for issue in job.validation_issues if issue.status == "manual_fixed"}
@@ -775,6 +781,8 @@ class JobManager:
         existing = {issue.position: issue for issue in job.validation_issues}
         for issue in issues:
             previous = existing.get(issue.position)
+            if previous is not None and previous is not issue:
+                issue.original_reason_codes = self._original_issue_reasons(previous, issue.original_reason_codes)
             issue.notes = self._notes_with_previous_context(
                 previous,
                 issue.status,
@@ -782,6 +790,14 @@ class JobManager:
             )
             existing[issue.position] = issue
         job.validation_issues = [existing[position] for position in sorted(existing)]
+        self._sync_validation_counts(job)
+
+    @staticmethod
+    def _original_issue_reasons(previous: SubtitleValidationIssue, current: list[str]) -> list[str]:
+        original = previous.original_reason_codes
+        if not original and previous.status in {"suspect", "error"}:
+            original = previous.reason_codes
+        return list(dict.fromkeys([*original, *current]))
 
     def _notes_with_previous_context(
         self,
@@ -807,11 +823,11 @@ class JobManager:
         if (
             previous_issue
             and status == "auto_fixed"
-            and previous_issue.status in {"suspect", "error"}
+            and (previous_issue.original_reason_codes or previous_issue.status in {"suspect", "error"})
         ):
             previous_codes = [
                 str(code or "").strip()
-                for code in (previous_issue.reason_codes or [])
+                for code in (previous_issue.original_reason_codes or previous_issue.reason_codes)
                 if str(code or "").strip()
             ]
             if previous_codes:
@@ -820,7 +836,8 @@ class JobManager:
                 cleaned = str(note or "").strip()
                 if not cleaned:
                     continue
-                add_note(f"Previous issue: {cleaned}")
+                if not cleaned.startswith("Previous "):
+                    add_note(f"Previous issue: {cleaned}")
 
         return merged
 
@@ -914,6 +931,8 @@ class JobManager:
         batch_lines: list[SubtitleLine],
         input_context: SessionContext | None,
         output_context: SessionContext | None,
+        model_attempts: list[BatchModelAttempt] | None = None,
+        pending_response_positions: list[int] | None = None,
     ) -> None:
         if not batch_lines:
             return
@@ -929,6 +948,8 @@ class JobManager:
             input_context=deepcopy(input_context) if input_context else None,
             input_context_edited=input_context_edited,
             output_context=deepcopy(output_context) if output_context else None,
+            model_attempts=[*(previous.model_attempts if previous else []), *(model_attempts or [])],
+            pending_response_positions=pending_response_positions or [],
         )
         existing[batch_index] = snapshot
         job.batch_context_snapshots = [existing[index] for index in sorted(existing)]
@@ -1028,9 +1049,6 @@ class JobManager:
             if candidate.position == position:
                 issue = candidate
                 break
-        previous_status = issue.status if issue is not None else None
-        if position in job.active_batch_positions and previous_status != "manual_fixed":
-            previous_status = None  # Provisional findings are counted when the batch finishes.
         if issue is None:
             source_line = self._line_by_position(job.original_lines, position)
             issue = SubtitleValidationIssue(
@@ -1042,16 +1060,8 @@ class JobManager:
             job.validation_issues.append(issue)
             job.validation_issues.sort(key=lambda item: item.position)
 
-        if previous_status == "suspect" and job.validation_stats.suspicious_subtitles > 0:
-            job.validation_stats.suspicious_subtitles -= 1
-        if previous_status == "error" and job.validation_stats.error_subtitles > 0:
-            job.validation_stats.error_subtitles -= 1
-        if previous_status == "auto_fixed" and job.validation_stats.auto_fixed_subtitles > 0:
-            job.validation_stats.auto_fixed_subtitles -= 1
-        if previous_status == "manual_fixed" and job.validation_stats.manual_fixed_subtitles > 0:
-            job.validation_stats.manual_fixed_subtitles -= 1
-
         merged_notes = self._notes_with_previous_context(issue, status, notes)
+        issue.original_reason_codes = self._original_issue_reasons(issue, [])
         issue.status = status
         issue.translated_text = translated_text
         issue.reason_codes = list(reason_codes or [])
@@ -1059,15 +1069,7 @@ class JobManager:
         if batch_index is not None:
             issue.batch_index = batch_index
 
-        if status == "suspect":
-            job.validation_stats.suspicious_subtitles += 1
-        elif status == "error":
-            job.validation_stats.error_subtitles += 1
-        elif status == "auto_fixed":
-            job.validation_stats.auto_fixed_subtitles += 1
-        elif status == "manual_fixed":
-            job.validation_stats.manual_fixed_subtitles += 1
-
+        self._sync_validation_counts(job)
         return issue
 
     def _refresh_translated_srt(self, job: TranslationJob) -> None:
@@ -1801,8 +1803,7 @@ class JobManager:
                     job.validation_issues = [
                         item for item in job.validation_issues if item.position != position
                     ]
-                    if job.validation_stats.suspicious_subtitles > 0:
-                        job.validation_stats.suspicious_subtitles -= 1
+                    self._sync_validation_counts(job)
                     self._append_log(
                         job,
                         "info",
@@ -1823,6 +1824,9 @@ class JobManager:
                     [source_line],
                     [corrected_line],
                     job.session_context,
+                    nearby_translation=" ".join(
+                        line.text for neighbor, line in translated_by_position.items() if 0 < abs(neighbor - position) <= 2
+                    ),
                 )
                 if corrected_text and not validation.suspicious_positions and not validation.failed:
                     translated_by_position[position] = corrected_line
@@ -1835,7 +1839,10 @@ class JobManager:
                         notes=["Batched adjudication determined that this unchanged fragment needed translation."],
                         batch_index=issue.batch_index,
                     )
-                    job.validation_stats.auto_fixed_subtitles += 1
+                elif validation.weak_language_positions or (
+                    validation.ambiguous_unchanged_positions and not validation.failed
+                ):
+                    continue
                 else:
                     replacement = SubtitleValidationIssue(
                         position=position,
@@ -1846,7 +1853,6 @@ class JobManager:
                         notes=["Batched adjudication requested a translation but did not return one that passed validation."],
                         batch_index=issue.batch_index,
                     )
-                    job.validation_stats.error_subtitles += 1
                 self._merge_validation_issues(job, [replacement])
 
             missing = [issue.position + 1 for issue in chunk if issue.position not in decided_positions]
@@ -1908,14 +1914,26 @@ class JobManager:
                 context_at_batch_start = job.session_context
                 current_context = deepcopy(context_at_batch_start) if context_at_batch_start else None
                 batch_started = time.monotonic()
-                batch_positions = [line.position for line in batches[batch_index]]
+                batch_lines = batches[batch_index]
+                previous_attempt = next((
+                    snapshot for snapshot in job.batch_context_snapshots
+                    if snapshot.batch_index == batch_index + 1 and snapshot.pending_response_positions
+                ), None)
+                work_lines = batch_lines
+                if previous_attempt is not None:
+                    locked = {issue.position for issue in job.validation_issues if issue.status in {"manual_fixed", "auto_fixed"}}
+                    pending = set(previous_attempt.pending_response_positions) - locked
+                    work_lines = [line for line in batch_lines if line.position in pending]
+                    saved_context = previous_attempt.input_context if previous_attempt.input_context_edited else previous_attempt.output_context
+                    current_context = deepcopy(saved_context or current_context)
+                batch_positions = [line.position for line in work_lines]
                 job.active_batch_index = batch_index + 1
                 job.active_batch_positions = batch_positions
                 job.active_recovery_positions = []
                 self._append_log(
                     job,
                     "info",
-                    f"Starting batch {batch_index + 1}/{len(batches)} with {len(batches[batch_index])} subtitle lines",
+                    f"Starting batch {batch_index + 1}/{len(batches)} with {len(work_lines)} subtitle lines",
                     batch_index=batch_index + 1,
                     save=False,
                 )
@@ -1933,44 +1951,61 @@ class JobManager:
                     ))
                     job.message = f"Batch {batch_index + 1}: {stage}"
 
-                translated_batch, updated_context, batch_stats = await self.translator.translate_batch(
-                    job.settings,
-                    batches[batch_index],
-                    current_context,
-                    reference_subtitles_by_position=self._reference_payload_for_positions(job, batch_positions),
-                    visual_scene_contexts=self._visual_contexts_for_lines(
-                        job,
-                        batches[batch_index],
-                    ),
-                    batch_index=batch_index + 1,
-                    should_stop=lambda active_job=job: bool(active_job.stop_requested),
-                    log_event=lambda level, message, batch_no=batch_index + 1: self._append_log(
-                        job,
-                        level,
-                        message,
-                        batch_index=batch_no,
-                        save=False,
-                    ),
-                    partial_update=publish_partial_batch,
-                )
-                if job.settings.adaptive_vision and job.video_path:
+                if work_lines:
+                    recovery_options = {"recovery_only": True} if previous_attempt is not None else {}
+                    translated_batch, updated_context, batch_stats = await self.translator.translate_batch(
+                        job.settings,
+                        work_lines,
+                        current_context,
+                        reference_subtitles_by_position=self._reference_payload_for_positions(job, batch_positions),
+                        visual_scene_contexts=self._visual_contexts_for_lines(job, work_lines),
+                        batch_index=batch_index + 1,
+                        should_stop=lambda active_job=job: bool(active_job.stop_requested),
+                        log_event=lambda level, message, batch_no=batch_index + 1: self._append_log(
+                            job, level, message, batch_index=batch_no, save=False,
+                        ),
+                        partial_update=publish_partial_batch,
+                        **recovery_options,
+                    )
+                else:
+                    translated_batch, updated_context, batch_stats = [], current_context, BatchProcessingStats()
+                if previous_attempt is None and job.settings.adaptive_vision and job.video_path:
                     translated_batch = await self._apply_adaptive_vision(
                         job,
                         batch_index + 1,
-                        batches[batch_index],
+                        batch_lines,
                         translated_batch,
                         updated_context,
                         batch_stats,
                     )
                 manual_positions = self._merge_batch_lines(job, translated_batch)
+                if previous_attempt is not None:
+                    findings = {issue.position for issue in batch_stats.issues}
+                    source_by_position = {line.position: line for line in work_lines}
+                    for line in translated_batch:
+                        if line.text.strip() and line.position not in findings:
+                            batch_stats.issues.append(SubtitleValidationIssue(
+                                position=line.position, batch_index=batch_index + 1, status="auto_fixed",
+                                source_text=source_by_position[line.position].text, translated_text=line.text,
+                                reason_codes=["retry_fixed"], notes=["Validation cleared after resuming the batch."],
+                            ))
                 self._apply_validation_stats(job, batch_stats, manual_positions)
+                pending = set(batch_stats.pending_response_positions)
+                if previous_attempt is not None:
+                    pending.update(line.position for line in translated_batch if not line.text.strip())
+                pending_positions = sorted(pending - manual_positions)
                 self._record_batch_context_snapshot(
                     job,
                     batch_index + 1,
-                    batches[batch_index],
-                    current_context,
+                    batch_lines,
+                    previous_attempt.input_context if previous_attempt else current_context,
                     updated_context,
+                    model_attempts=batch_stats.model_attempts,
+                    pending_response_positions=pending_positions,
                 )
+                if pending_positions:
+                    cue_numbers = ", ".join(str(position + 1) for position in pending_positions)
+                    raise ModelResponseError(f"Batch {batch_index + 1} ran out of recovery attempts. Resume to retry cues {cue_numbers}.")
                 if updated_context is not None and job.session_context is context_at_batch_start:
                     self._record_context(job, updated_context)
 

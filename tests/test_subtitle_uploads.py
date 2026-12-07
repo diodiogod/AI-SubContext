@@ -56,6 +56,30 @@ class SubtitleUploadTests(unittest.TestCase):
                     job = self.manager.get_job(response.json()["job_id"])
                     self.assertEqual(job.settings.max_completion_tokens, expected)
 
+    def test_source_language_warning_requires_a_consistent_sample(self):
+        french = "Le travail des prochaines semaines nous demande un peu de patience."
+        english = "We should be able to finish all of the work before the end of next week."
+
+        def source_srt(texts):
+            return "\n".join(f"{i}\n00:00:01,000 --> 00:00:02,000\n{text}\n" for i, text in enumerate(texts, 1))
+
+        cases = (
+            ([french] * 30, "en", "fr"),
+            ([french] * 30, "fr-CA", None),
+            ([french] * 15 + [english] * 15, "en", None),
+            ([french] * 3, "en", None),
+        )
+        with patch("app.translator._detect_language_code", side_effect=lambda text, **_: "fr" if french in text else "en"):
+            for texts, selected, mismatch in cases:
+                with self.subTest(cues=len(texts), selected=selected, mismatch=mismatch):
+                    response = self.client.post(
+                        "/api/subtitles/source-language", files={"file": ("source.srt", source_srt(texts))},
+                        data={"source_language": selected},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {"language_mismatch": mismatch})
+        self.assertEqual(self.manager.jobs, {})
+
     def test_malformed_source_reports_filename_and_removes_managed_upload(self):
         response = self.client.post(
             "/api/jobs",

@@ -145,7 +145,8 @@
               </label>
               <label>
                 <span class="label-row">Source Language <span class="info-dot" title="Language of the original subtitle file. Use short codes like en, es, pt-BR. Wrong source language weakens validation and glossary handling.">?</span></span>
-                <input type="text" id="source_language" value="en" list="subtitle-language-options" autocapitalize="off" spellcheck="false" required />
+                <input type="text" id="source_language" value="en" list="subtitle-language-options" autocapitalize="off" spellcheck="false" aria-describedby="source-language-warning" required />
+                <span id="source-language-warning" class="runtime-warning compact" role="status" hidden></span>
               </label>
               <label>
                 <span class="label-row">Target Language <span class="info-dot" title="Language you want in the final subtitle. Use codes like pt-BR, es, fr. Validation checks whether output moved away from the source and toward this target.">?</span></span>
@@ -586,7 +587,7 @@
     <script src="/static/field_help.js?v=20261125-dialogs-9"></script>
     <script src="/static/dialog_controls.js?v=20261125-dialogs-9"></script>
     <script src="/static/context_sections.js?v=20261125-dialogs-9"></script>
-    <script src="/static/app.js?v=20261206-srt-download"></script>
+    <script src="/static/app.js?v=20261206-job-recovery"></script>
     <script src="/static/modern.js?v=20261125-dialogs-9"></script>
   </body>
 </html>

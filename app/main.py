@@ -41,8 +41,8 @@ from app.models import (
     UpdateTranslatedLineRequest,
     UpdateContextRequest,
 )
-from app.srt_utils import InvalidSubtitleFileError, compose_review_srt, compose_translated_srt, parse_srt_text
-from app.translator import ModelRequestTimeout
+from app.srt_utils import InvalidSubtitleFileError, compose_review_srt, compose_translated_srt, parse_srt_text, parse_uploaded_srt
+from app.translator import ModelRequestTimeout, detect_subtitle_source_mismatch
 from app.version import __version__
 
 
@@ -376,7 +376,7 @@ def _job_review_payload(job: TranslationJob) -> dict:
     payload["validation_issues"] = [
         issue.model_dump(
             mode="json",
-            include={"position", "status", "reason_codes", "notes", "batch_index"},
+            include={"position", "status", "reason_codes", "original_reason_codes", "notes", "batch_index"},
         )
         for issue in job.validation_issues
     ]
@@ -526,6 +526,17 @@ async def _read_subtitle_upload(upload: UploadFile) -> str:
     else:
         encoding = "utf-8-sig"
     return content.decode(encoding, errors="replace")
+
+
+@app.post("/api/subtitles/source-language")
+async def check_subtitle_source_language(file: UploadFile = File(...), source_language: str = Form(...)) -> dict:
+    if not (file.filename or "").lower().endswith(".srt"):
+        raise HTTPException(status_code=400, detail="Only .srt files are supported")
+    try:
+        _, lines = parse_uploaded_srt(await _read_subtitle_upload(file), file.filename)
+    except InvalidSubtitleFileError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"language_mismatch": detect_subtitle_source_mismatch(lines, source_language)}
 
 
 async def _read_reference_sources(
