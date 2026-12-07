@@ -34,6 +34,28 @@ class SubtitleUploadTests(unittest.TestCase):
             "structured_context": "false",
         }
 
+    def test_prompt_lab_and_new_jobs_use_the_shipped_output_token_limit(self):
+        defaults = self.client.get("/api/runtime/defaults")
+        self.assertEqual(defaults.status_code, 200)
+        self.assertEqual(defaults.json()["max_completion_tokens"], 3600)
+
+        uploads = (
+            ("/api/jobs", {"file": ("source.srt", VALID_SRT)}, {}, 3600),
+            ("/api/jobs/review", {
+                "source_file": ("source.srt", VALID_SRT),
+                "translated_file": ("translation.srt", VALID_SRT),
+            }, {}, 3600),
+            ("/api/jobs", {"file": ("custom.srt", VALID_SRT.replace("Amanhã", "Ontem"))},
+             {"max_completion_tokens": "1800"}, 1800),
+        )
+        with patch.object(self.manager, "_start_task"):
+            for path, files, overrides, expected in uploads:
+                with self.subTest(path=path, expected=expected):
+                    response = self.client.post(path, files=files, data=self.settings | overrides)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    job = self.manager.get_job(response.json()["job_id"])
+                    self.assertEqual(job.settings.max_completion_tokens, expected)
+
     def test_malformed_source_reports_filename_and_removes_managed_upload(self):
         response = self.client.post(
             "/api/jobs",

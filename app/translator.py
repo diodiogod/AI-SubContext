@@ -513,6 +513,45 @@ _NON_NAME_TITLE_WORDS = {
 }
 
 
+def _completion_diagnostics(payload: dict[str, Any], output_limit: int) -> tuple[str, bool]:
+    choices = payload.get("choices")
+    first_choice = choices[0] if isinstance(choices, list) and choices else None
+    choice = first_choice if isinstance(first_choice, dict) else {}
+    usage = payload.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    completion_tokens = usage.get("completion_tokens")
+    prompt_tokens = usage.get("prompt_tokens")
+    completion_details = usage.get("completion_tokens_details")
+    reasoning_tokens = completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None
+
+    finish_reason = choice.get("finish_reason")
+    reached_length_limit = finish_reason == "length"
+    details = []
+    if reached_length_limit:
+        stop = "requested output limit reached" if completion_tokens == output_limit else "generation stopped at a token limit"
+        details.append(f"{stop} (finish_reason=length)")
+    elif isinstance(finish_reason, str) and finish_reason:
+        details.append(f"finish_reason={finish_reason}")
+    if type(completion_tokens) is int:
+        details.append(f"{completion_tokens:,}/{output_limit:,} output tokens")
+    elif reached_length_limit:
+        details.append(f"{output_limit:,} requested output tokens")
+    if type(reasoning_tokens) is int:
+        details.append(f"{reasoning_tokens:,} reasoning tokens")
+    if type(prompt_tokens) is int:
+        details.append(f"{prompt_tokens:,} prompt tokens")
+
+    message = choice.get("message")
+    if isinstance(message, dict):
+        content = message.get("content")
+        reasoning = message.get("reasoning_content")
+        if isinstance(reasoning, str) and reasoning.strip() and (
+            not content or (isinstance(content, str) and not content.strip())
+        ):
+            details.append("returned reasoning without a final answer")
+    return ", ".join(details), reached_length_limit
+
+
 def _extract_message_text(payload: dict[str, Any]) -> str:
     choices = payload.get("choices") or []
     if not choices:
@@ -2045,11 +2084,12 @@ class OpenAICompatibleTranslator:
         log_event: LogEvent | None = None,
     ) -> dict[str, Any]:
         timeout_seconds = _effective_timeout_seconds(settings)
+        output_limit = _effective_max_completion_tokens(settings)
         base_payload = {
             "model": settings.model,
             "messages": messages,
             "temperature": settings.temperature,
-            "max_tokens": _effective_max_completion_tokens(settings),
+            "max_tokens": output_limit,
         }
         headers = {
             "Content-Type": "application/json",
@@ -2099,18 +2139,25 @@ class OpenAICompatibleTranslator:
 
                         if mode_name == "prompt-only JSON":
                             self._prompt_only_json_endpoints.add(capability_key)
-                            # The first fallback is actionable; subsequent calls are
-                            # expected operation for this endpoint and need no warning.
-                            if already_prompt_only:
-                                return _extract_json_blob(_extract_message_text(response.json()))
 
-                        level = "info" if mode_name == "strict JSON schema" else "warn"
-                        message = f"Model response mode for {schema_name}: {mode_name}"
-                        if log_event:
-                            log_event(level, message)
-                        else:
-                            getattr(logger, "warning" if level == "warn" else "info")(message)
-                        return _extract_json_blob(_extract_message_text(response.json()))
+                        payload = response.json()
+                        diagnostics, reached_length_limit = _completion_diagnostics(payload, output_limit)
+                        if diagnostics or not already_prompt_only:
+                            fallback = mode_name != "strict JSON schema" and not already_prompt_only
+                            level = "warn" if fallback or reached_length_limit else "info"
+                            message = f"Model response mode for {schema_name}: {mode_name}"
+                            if diagnostics:
+                                message += f" | {diagnostics}"
+                            if log_event:
+                                log_event(level, message)
+                            else:
+                                getattr(logger, "warning" if level == "warn" else "info")(message)
+                        try:
+                            return _extract_json_blob(_extract_message_text(payload))
+                        except ValueError as exc:
+                            if diagnostics:
+                                raise ValueError(f"{exc} ({diagnostics})") from exc
+                            raise
                 except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                     last_error = exc
                     continue
@@ -2599,15 +2646,20 @@ class OpenAICompatibleTranslator:
             )
         for position in duplicate_positions:
             translated_by_position.pop(position, None)
-        missing_positions = sorted(expected_positions - translated_by_position.keys())
+        usable_positions = {position for position, line in translated_by_position.items() if line.text.strip()}
+        missing_positions = sorted(expected_positions - usable_positions)
         if log_event and (missing_positions or duplicate_positions or unexpected_positions or invalid_positions):
             details = []
             if missing_positions:
-                details.append(f"missing positions {missing_positions[:12]}")
+                cue_numbers = [position + 1 for position in missing_positions[:12]]
+                details.append(
+                    f"{len(missing_positions)} of {len(expected_positions)} cues missing or blank "
+                    f"(first missing cue numbers {cue_numbers})"
+                )
             if duplicate_positions:
-                details.append(f"duplicate positions {sorted(duplicate_positions)[:12]}")
+                details.append(f"duplicate cue numbers {sorted(position + 1 for position in duplicate_positions)[:12]}")
             if unexpected_positions:
-                details.append(f"unexpected positions {sorted(unexpected_positions)[:12]}")
+                details.append(f"unexpected cue numbers {sorted(position + 1 for position in unexpected_positions)[:12]}")
             if invalid_positions:
                 details.append(f"invalid position values: {invalid_positions}")
             log_event("warn", "Malformed translation structure: " + "; ".join(details))

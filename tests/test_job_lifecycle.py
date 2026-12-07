@@ -94,6 +94,7 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(worker, return_exceptions=True)
 
     async def test_invalid_resume_overrides_leave_the_paused_job_unchanged(self):
+        self.settings = self.settings.model_copy(update={"max_completion_tokens": 1800})
         job = self.create_job()
         worker = self.manager.tasks[job.id]
         self.manager.request_pause(job.id)

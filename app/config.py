@@ -3,7 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-DEFAULT_MAX_COMPLETION_TOKENS = 1800
+DEFAULT_MAX_COMPLETION_TOKENS = 3600
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 120
 
 

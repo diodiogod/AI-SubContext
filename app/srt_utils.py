@@ -48,20 +48,26 @@ def chunk_lines(lines: list[SubtitleLine], batch_size: int) -> list[list[Subtitl
     return [lines[index:index + batch_size] for index in range(0, len(lines), batch_size)]
 
 
-def compose_translated_srt(subtitles: list[srt.Subtitle], translated_lines: Iterable[SubtitleLine]) -> str:
+def compose_translated_srt(
+    subtitles: list[srt.Subtitle], translated_lines: Iterable[SubtitleLine], *, partial: bool = False,
+) -> str:
     translated_map = {line.position: line.text for line in translated_lines}
     new_subtitles: list[srt.Subtitle] = []
     for index, sub in enumerate(subtitles):
+        content = translated_map.get(index, "" if partial else sub.content)
+        if partial and not content.strip():
+            continue
         new_subtitles.append(
             srt.Subtitle(
                 index=sub.index,
                 start=sub.start,
                 end=sub.end,
-                content=translated_map.get(index, sub.content),
+                content=content,
                 proprietary=sub.proprietary,
             )
         )
-    return _compose_with_disclosure(new_subtitles)
+    source_end = max((sub.end for sub in subtitles), default=None) if partial else None
+    return _compose_with_disclosure(new_subtitles, disclosure_after=source_end)
 
 
 def align_review_subtitle_positions(
@@ -111,9 +117,11 @@ def compose_review_srt(
     return _compose_with_disclosure(subtitles)
 
 
-def _compose_with_disclosure(subtitles: list[srt.Subtitle]) -> str:
+def _compose_with_disclosure(
+    subtitles: list[srt.Subtitle], *, disclosure_after: timedelta | None = None,
+) -> str:
     if subtitles:
-        last_end = max(sub.end for sub in subtitles)
+        last_end = disclosure_after if disclosure_after is not None else max(sub.end for sub in subtitles)
         disclosure_start = last_end + timedelta(seconds=AI_DISCLOSURE_DELAY_SECONDS)
         disclosure_end = disclosure_start + timedelta(seconds=AI_DISCLOSURE_DURATION_SECONDS)
         subtitles.append(

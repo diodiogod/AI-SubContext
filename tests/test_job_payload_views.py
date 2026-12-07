@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import timedelta
 import json
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -27,6 +28,7 @@ from app.models import (
     VisualObservation,
     VisualSceneContext,
 )
+from app.srt_utils import AI_DISCLOSURE_TEXT, parse_srt_text
 
 
 def _large_job() -> TranslationJob:
@@ -445,6 +447,61 @@ class JobPayloadViewTests(unittest.TestCase):
 
         self.assertNotIn("original_srt", batch.json())
         self.assertIn("batch_context_snapshots", batch.json())
+
+    def test_unfinished_job_downloads_available_cues_at_their_original_times(self) -> None:
+        source_srt = (
+            "1\n00:00:01,000 --> 00:00:02,000\nFirst source cue.\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\nUntranslated source cue.\n\n"
+            "3\n00:00:05,000 --> 00:00:06,000 X1:0 X2:100\nThird source cue.\n\n"
+            "4\n00:00:07,000 --> 00:00:08,000\nBlanked cue.\n"
+        )
+        _, source_lines = parse_srt_text(source_srt)
+        translated_lines = [
+            source_lines[0].model_copy(update={"text": "Primeira fala."}),
+            source_lines[2].model_copy(update={"text": "Terceira fala."}),
+            source_lines[3].model_copy(update={"text": "  "}),
+        ]
+        for status in (JobStatus.PROCESSING, JobStatus.PAUSED, JobStatus.FAILED, JobStatus.CANCELLED):
+            with self.subTest(status=status):
+                job = self.job.model_copy(update={
+                    "status": status,
+                    "original_srt": source_srt,
+                    "original_lines": source_lines,
+                    "translated_lines": translated_lines,
+                    "translated_srt": source_srt if status == JobStatus.FAILED else None,
+                })
+                with patch.object(job_manager, "get_job", return_value=job):
+                    response = self.client.get(f"/api/jobs/{job.id}/download")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["filename"], "payload-test.en.pt-BR.partial.srt")
+                self.assertEqual(_job_summary_payload(job)["srt_download"], "partial")
+                self.assertEqual(_job_review_payload(job)["srt_download"], "partial")
+                cues, _ = parse_srt_text(response.json()["content"])
+                self.assertEqual([cue.content for cue in cues], ["Primeira fala.", "Terceira fala.", AI_DISCLOSURE_TEXT])
+                self.assertEqual([cue.start for cue in cues], [
+                    timedelta(seconds=1), timedelta(seconds=5), timedelta(seconds=68),
+                ])
+                self.assertEqual(cues[1].end, timedelta(seconds=6))
+                self.assertEqual(cues[1].proprietary, "X1:0 X2:100")
+
+    def test_empty_job_has_no_download_and_finished_or_uploaded_tracks_use_saved_srt(self) -> None:
+        blank_line = self.job.translated_lines[0].model_copy(update={"text": " "})
+        empty = self.job.model_copy(update={"status": JobStatus.FAILED, "translated_lines": [blank_line]})
+        imported = self.job.model_copy(update={"status": JobStatus.PROCESSING, "job_kind": "review"})
+        for job, expected in ((empty, None), (self.job, "full"), (imported, "full")):
+            with self.subTest(status=job.status, kind=job.job_kind):
+                self.assertEqual(_job_summary_payload(job)["srt_download"], expected)
+                self.assertEqual(_job_review_payload(job)["srt_download"], expected)
+                with patch.object(job_manager, "get_job", return_value=job):
+                    response = self.client.get(f"/api/jobs/{job.id}/download")
+                if expected is None:
+                    self.assertEqual(response.status_code, 404)
+                else:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {
+                        "filename": "payload-test.en.pt-BR.srt", "content": job.translated_srt,
+                    })
 
 
 if __name__ == "__main__":

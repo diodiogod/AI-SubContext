@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app.config import TranslationSettings
+from app.config import DEFAULT_MAX_COMPLETION_TOKENS, TranslationSettings
 from app.job_manager import (
     DuplicateActiveJobError,
     LineRetranslationSupersededError,
@@ -41,7 +41,7 @@ from app.models import (
     UpdateTranslatedLineRequest,
     UpdateContextRequest,
 )
-from app.srt_utils import InvalidSubtitleFileError
+from app.srt_utils import InvalidSubtitleFileError, compose_review_srt, compose_translated_srt, parse_srt_text
 from app.translator import ModelRequestTimeout
 from app.version import __version__
 
@@ -183,8 +183,15 @@ def _job_display_labels(job: TranslationJob) -> dict[str, str]:
     return {"display_title": _display_job_label(job.title), "display_filename": _display_job_label(job.filename)}
 
 
-def _job_payload(job) -> dict:
+def _job_srt_download(job: TranslationJob) -> Literal["full", "partial"] | None:
+    if job.translated_srt and (job.status == JobStatus.COMPLETED or job.job_kind == "review"):
+        return "full"
+    return "partial" if any(line.text.strip() for line in job.translated_lines) else None
+
+
+def _job_payload(job: TranslationJob) -> dict:
     payload = job.model_dump(mode="json", exclude={"video_path", "visual_frames"}) | _job_display_labels(job)
+    payload["srt_download"] = _job_srt_download(job)
     payload["visual_frames"] = [frame.model_dump(mode="json") for frame in job.visual_frames[-240:]]
     return payload
 
@@ -331,6 +338,7 @@ def _job_summary_payload(job: TranslationJob) -> dict:
     payload.update(
         source_count=len(job.original_lines),
         translated_count=len(job.translated_lines),
+        srt_download=_job_srt_download(job),
         log_count=len(job.logs),
         issue_count=len(job.validation_issues),
         pending_retranslation_count=len(job.pending_retranslations),
@@ -373,6 +381,7 @@ def _job_review_payload(job: TranslationJob) -> dict:
         for issue in job.validation_issues
     ]
     payload["visual_cue_ranges"] = job_manager.visual_cue_ranges(job)
+    payload["srt_download"] = _job_srt_download(job)
     payload.update(_job_display_labels(job))
     return payload
 
@@ -743,7 +752,7 @@ async def create_job(
     vision_frame_max_side: int = Form(default=448),
     initial_card_strategy: str = Form(default="auto"),
     initial_card_max_chars: int = Form(default=24000),
-    max_completion_tokens: int = Form(default=1800),
+    max_completion_tokens: int = Form(default=DEFAULT_MAX_COMPLETION_TOKENS),
     request_timeout_seconds: int = Form(default=120),
     prompt_translation_system: str = Form(default=""),
     prompt_translation_strict_retry: str = Form(default=""),
@@ -860,7 +869,7 @@ async def create_review_job(
     structured_context: bool = Form(default=True),
     initial_card_strategy: str = Form(default="auto"),
     initial_card_max_chars: int = Form(default=24000),
-    max_completion_tokens: int = Form(default=1800),
+    max_completion_tokens: int = Form(default=DEFAULT_MAX_COMPLETION_TOKENS),
     request_timeout_seconds: int = Form(default=120),
     prompt_translation_system: str = Form(default=""),
     prompt_translation_strict_retry: str = Form(default=""),
@@ -1082,15 +1091,22 @@ async def clear_finished_jobs() -> dict[str, int | str]:
 @app.get("/api/jobs/{job_id}/download")
 async def download_job(job_id: str) -> JSONResponse:
     job = job_manager.get_job(job_id)
-    if not job or job.status != JobStatus.COMPLETED or not job.translated_srt:
+    download = _job_srt_download(job) if job else None
+    if download is None:
         raise HTTPException(status_code=404, detail="Translated subtitle not available")
-    filename = f"{os.path.splitext(job.filename)[0]}.{job.settings.target_language}.srt"
-    return JSONResponse(
-        {
-            "filename": filename,
-            "content": job.translated_srt,
-        }
-    )
+    content = job.translated_srt
+    if download == "partial":
+        if job.job_kind == "review":
+            lines = [line for line in job.translated_lines if line.text.strip()]
+            content = compose_review_srt(job.original_lines, lines, job.review_cue_properties or {})
+        else:
+            subtitles, _ = parse_srt_text(job.original_srt)
+            content = compose_translated_srt(subtitles, job.translated_lines, partial=True)
+        if not content:
+            raise HTTPException(status_code=404, detail="Translated subtitle not available")
+    suffix = ".partial.srt" if download == "partial" else ".srt"
+    filename = f"{os.path.splitext(job.filename)[0]}.{job.settings.target_language}{suffix}"
+    return JSONResponse({"filename": filename, "content": content}, headers={"Cache-Control": "no-store"})
 
 
 if __name__ == "__main__":

@@ -1298,8 +1298,12 @@ function clearReviewSearch() {
   syncReviewSearchControl();
 }
 
+function reviewSrtDownload(job) {
+  return job?.srt_download === undefined && job?.status === "completed" ? "full" : job?.srt_download;
+}
+
 async function downloadCurrentReview() {
-  if (currentJob?.status !== "completed" || reviewDownloadPending || reviewActionBusy()) return;
+  if (!reviewSrtDownload(currentJob) || reviewDownloadPending || reviewActionBusy()) return;
   reviewDownloadPending = true;
   updateToolbarState(currentJob);
   try {
@@ -1337,8 +1341,10 @@ function updateToolbarState(job) {
   if (prevFlaggedBtn) prevFlaggedBtn.disabled = !flaggedCount || reviewActionBusy();
   if (nextFlaggedBtn) nextFlaggedBtn.disabled = !flaggedCount || reviewActionBusy();
   if (downloadReviewButton) {
-    downloadReviewButton.disabled = job.status !== "completed" || reviewActionBusy() || reviewDownloadPending;
-    downloadReviewButton.title = job.status === "completed" ? "Download the current translated subtitle" : "Available when the job finishes";
+    const download = reviewSrtDownload(job);
+    downloadReviewButton.disabled = !download || reviewActionBusy() || reviewDownloadPending;
+    downloadReviewButton.textContent = download === "partial" ? "Download partial SRT" : "Download SRT";
+    downloadReviewButton.title = download ? "Download the current translated subtitle" : "Available after the first translated cue";
   }
 }
 

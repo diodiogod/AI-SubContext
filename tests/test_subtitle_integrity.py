@@ -144,6 +144,56 @@ class SubtitleFormattingTests(unittest.TestCase):
             [("warn", "Model response mode for translation_batch: prompt-only JSON")],
         )
 
+    def test_missing_cue_log_distinguishes_an_output_limit_from_a_normal_stop(self) -> None:
+        source = [SubtitleLine(position=position, text="A source cue.") for position in (20, 21)]
+        config = settings().model_copy(update={"max_completion_tokens": 1800})
+        for reason, tokens, level in (("length", 1800, "warn"), ("stop", 378, "info")):
+            with self.subTest(reason=reason):
+                events = []
+
+                def respond(request: httpx.Request) -> httpx.Response:
+                    self.assertEqual(json.loads(request.content)["max_tokens"], 1800)
+                    return httpx.Response(200, json={
+                        "choices": [{
+                            "message": {"content": '{"translations":[{"position":20,"text":"Uma fala."}]}'},
+                            "finish_reason": reason,
+                        }],
+                        "usage": {"prompt_tokens": 842, "completion_tokens": tokens},
+                    })
+
+                client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+                with patch("app.translator.httpx.AsyncClient", return_value=client):
+                    lines, _, _ = asyncio.run(OpenAICompatibleTranslator()._translate_batch_once(
+                        config, source, None, log_event=lambda level, message: events.append((level, message)),
+                    ))
+
+                self.assertEqual([line.text for line in lines], ["Uma fala.", ""])
+                response_level, response_message = events[-2]
+                self.assertEqual(response_level, level)
+                self.assertIn(f"finish_reason={reason}", response_message)
+                self.assertIn(f"{tokens:,}/1,800 output tokens, 842 prompt tokens", response_message)
+                self.assertEqual("requested output limit reached" in response_message, reason == "length")
+                self.assertIn("1 of 2 cues missing or blank (first missing cue numbers [22])", events[-1][1])
+
+    def test_reasoning_only_failure_includes_model_stop_diagnostics(self) -> None:
+        response = httpx.Response(200, json={
+            "choices": [{
+                "message": {"content": "", "reasoning_content": "Plan the translation."},
+                "finish_reason": "length",
+            }],
+            "usage": {"completion_tokens": 1792, "completion_tokens_details": {"reasoning_tokens": 1792}},
+        })
+        client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: response))
+        config = settings().model_copy(update={"max_completion_tokens": 1800})
+        with patch("app.translator.httpx.AsyncClient", return_value=client), self.assertRaises(ValueError) as caught:
+            asyncio.run(OpenAICompatibleTranslator()._chat_json(config, [], "translation_batch", {}))
+
+        message = str(caught.exception)
+        self.assertIn("No JSON object found", message)
+        self.assertIn("generation stopped at a token limit (finish_reason=length)", message)
+        self.assertIn("1,792/1,800 output tokens, 1,792 reasoning tokens", message)
+        self.assertIn("returned reasoning without a final answer", message)
+
     def test_malformed_model_json_is_repaired(self) -> None:
         payload = _extract_json_blob(
             """```json

@@ -2844,6 +2844,13 @@ function jobTranslatedCount(job) {
   return Math.max(0, Number(job?.translated_count ?? job?.translated_line_count ?? (Array.isArray(job?.translated_lines) ? job.translated_lines.length : 0)) || 0);
 }
 
+function jobDownloadButton(job, className = "ghost") {
+  const download = job.srt_download === undefined && job.status === "completed" ? "full" : job.srt_download;
+  if (!download) return "";
+  const label = download === "partial" ? "Download partial SRT" : "Download SRT";
+  return `<button class="${className}" data-action="download" data-id="${escapeHtml(job.id)}">${label}</button>`;
+}
+
 function jobLogCount(job) {
   return Math.max(0, Number(job?.log_count ?? (Array.isArray(job?.logs) ? job.logs.length : 0)) || 0);
 }
@@ -3134,7 +3141,7 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
       ${canResumeJob ? `<button data-action="resume" data-id="${job.id}">${isReview ? "Resume review" : "Resume translation"}</button>` : ""}
       ${canResumeJob && !isReview ? `<button data-action="resume-defaults" data-id="${job.id}" title="Adopt the current Prompt defaults templates, token limit, and timeout before resuming.">Resume with prompt defaults</button>` : ""}
       <button data-action="open-workspace" data-id="${job.id}">Open subtitles</button>
-      ${job.status === "completed" ? `<button data-action="download" data-id="${job.id}">Download</button>` : ""}
+      ${jobDownloadButton(job, "")}
       <button data-action="logs" data-id="${job.id}">Open log</button>
       <button data-action="pin" data-id="${job.id}">${isJobPinned(job.id) ? "Unpin job" : "Pin job"}</button>
       <button data-action="reload-job" data-id="${job.id}" ${canReloadJob ? "" : "disabled"}>${reloadText}</button>
@@ -3269,7 +3276,7 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
         <div class="modern-job-inspector-actions">
           ${canResume ? `<button data-action="resume" data-id="${selected.id}">▶ ${escapeHtml(resumeLabel)}</button>` : ""}
           <button class="ghost" data-action="open-workspace" data-id="${selected.id}">Open subtitles</button>
-          ${selected.status === "completed" ? `<button class="ghost" data-action="download" data-id="${selected.id}">Download</button>` : ""}
+          ${jobDownloadButton(selected)}
           <button class="ghost" data-action="logs" data-id="${selected.id}">Log${logCount ? ` · ${logCount}` : ""}</button>
         </div>
         <div class="modern-job-last-activity"><span>Last activity</span><strong>${detailMessage}</strong></div>
@@ -3511,7 +3518,7 @@ function renderJobs(jobs) {
         <div class="job-actions job-primary-actions">
           ${canResume ? `<button data-action="resume" data-id="${job.id}" title="${escapeHtml(resumeTitle)}">${escapeHtml(resumeLabel)}</button>` : ""}
           <a class="ghost link-button" href="${reviewWorkspaceUrl(job.id)}">Open Workspace</a>
-          ${job.status === "completed" ? `<button class="ghost" data-action="download" data-id="${job.id}">Download</button>` : ""}
+          ${jobDownloadButton(job)}
           <details class="job-more-actions" data-job-more="${escapeHtml(job.id)}" ${expandedJobMoreActions.has(job.id) ? "open" : ""}>
             <summary>More</summary>
             <div>
