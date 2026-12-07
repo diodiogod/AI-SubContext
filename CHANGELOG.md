@@ -5,6 +5,24 @@ All notable changes to AI SubContext are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.2] - 2026-12-07
+
+### Added
+
+- Download a partial SRT from the job list or Review Workspace as soon as translated cues are available. Partial exports preserve the original cue timestamps.
+- Setup warns when the uploaded SRT appears to use a different source language. You can continue with the selected language.
+- Job Log shows saved per-batch request details, including stop reasons, token usage, and missing cues.
+
+### Changed
+
+- The default model output limit is now 3,600 tokens per request.
+- Short Spanish and Portuguese cues with shared wording use nearby translations as evidence before triggering a retry.
+
+### Fixed
+
+- Recover incomplete or unusable model replies by retrying affected cues in smaller groups. Resume picks up unresolved cues and honors intentional removals.
+- Keep the original validation reason on recovered cues and count each cue according to its current status.
+
 ## [0.4.1] - 2026-11-25
 
 ### Added
