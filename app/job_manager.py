@@ -10,6 +10,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from app.batching import dialogue_ends
+from app.subtitle_formatting import restore_recovery_layout
+from app.speakers import DialogueEvidence, prepare as prepare_speakers
 from app.models import (
     BatchContextSnapshot,
     BatchModelAttempt,
@@ -29,12 +32,12 @@ from app.models import (
     TranslationJob,
     VisualFrameRecord,
     VisualFrameLineDetail,
+    VisualQuestion,
     VisualSceneContext,
 )
 from app.srt_utils import (
     align_reference_track,
     align_review_subtitle_positions,
-    chunk_lines,
     compose_review_srt,
     compose_translated_srt,
     parse_srt_text,
@@ -48,12 +51,13 @@ from app.translator import (
     OpenAICompatibleTranslator,
     ReviewPauseRequested,
     TranslationStopRequested,
+    _language_prompt_label,
     _line_looks_untranslated,
     _looks_like_ambiguous_unchanged_fragment,
     _looks_like_unchanged_proper_name,
     _validate_translated_batch,
 )
-from app.vision import ExtractedVisualFrame, VideoFrameProvider, build_visual_scene_windows, validate_visual_doubts
+from app.vision import ExtractedVisualFrame, VideoFrameProvider, visual_rejection_reason, build_visual_scene_windows, validate_visual_doubts
 
 
 class DuplicateActiveJobError(RuntimeError):
@@ -253,8 +257,6 @@ class JobManager:
                 batch_index=batch_index,
             )
         )
-        if len(job.logs) > 400:
-            job.logs = job.logs[-400:]
         if save:
             self._save_state()
 
@@ -304,6 +306,31 @@ class JobManager:
         )
         job.vision_stats.doubts_approved += len(approved)
         job.vision_stats.doubts_rejected += len(rejected)
+        started = time.monotonic()
+        records = {}
+        sources = {line.position: line for line in batch_lines}
+        approved_ids = {id(d) for d in approved}
+        for doubt in doubts:
+            source = sources.get(doubt.position)
+            accepted = id(doubt) in approved_ids
+            reason = "" if accepted else (
+                visual_rejection_reason(doubt, source.text if source else "")
+                or "Outside the batch limit or failed validation"
+            )
+            record = VisualQuestion(
+                position=doubt.position, category=doubt.category, batch_index=batch_index,
+                question=doubt.question[:500], source_text=source.text if source else "",
+                provisional_translation=doubt.current_translation,
+                alternative_translation=doubt.alternative_translation, translation_impact=doubt.translation_impact,
+                status="pending" if accepted else "rejected", reason=reason,
+            )
+            job.visual_questions.append(record)
+            if accepted:
+                records[doubt.position] = record
+            self._append_log(job, "info",
+                f"Visual question ({record.status}) · line {doubt.position + 1} "
+                f"{source.start_time if source else ''} · {record.question} {reason}".strip(),
+                batch_index=batch_index, save=False)
         if rejected:
             self._append_log(
                 job,
@@ -335,6 +362,9 @@ class JobManager:
                 doubt for doubt in approved if doubt.position not in framed_positions
             ]
             if unframed:
+                for doubt in unframed:
+                    records[doubt.position].status = "rejected"
+                    records[doubt.position].reason = "No frame selected"
                 job.vision_stats.doubts_approved -= len(unframed)
                 job.vision_stats.doubts_rejected += len(unframed)
                 approved = [
@@ -350,6 +380,8 @@ class JobManager:
             if not approved:
                 return translated_lines
             job.vision_stats.clarification_requests += 1
+            for doubt in approved:
+                records[doubt.position].frame_count = sum(doubt.position in f.related_positions for f in frames)
             before = {line.position: line.text for line in translated_lines}
             self._record_visual_frames(
                 job,
@@ -371,6 +403,7 @@ class JobManager:
                 session_context,
                 approved,
                 frames,
+                dialogue=DialogueEvidence(job.original_lines, job.speaker_analysis) if job.speaker_analysis else None,
                 log_event=lambda level, message: self._append_log(
                     job,
                     level,
@@ -423,6 +456,21 @@ class JobManager:
                 else:
                     validated_lines.append(line)
             revised_lines = validated_lines
+            decisions = {item.position: item for item in observations or []}
+            final = {line.position: line.text for line in revised_lines}
+            for doubt in approved:
+                record = records[doubt.position]
+                decision = decisions.get(doubt.position)
+                record.answer = decision.answer if decision else ""
+                record.confidence = decision.confidence if decision else "unknown"
+                record.final_translation = final.get(doubt.position, before.get(doubt.position, ""))
+                record.revised = record.final_translation != before.get(doubt.position, "")
+                record.status = "revised" if record.revised else "unchanged"
+                record.elapsed_seconds = round(time.monotonic() - started, 2)
+                self._append_log(job, "info",
+                    f"Visual answer · line {doubt.position + 1} · {record.answer or 'No answer'} "
+                    f"({record.confidence} confidence) · {record.status} · {record.elapsed_seconds}s",
+                    batch_index=batch_index, save=False)
             if rejected_revisions:
                 self._append_log(
                     job,
@@ -467,6 +515,11 @@ class JobManager:
             return revised_lines
         except Exception as exc:
             job.vision_stats.clarification_failures += 1
+            for record in records.values():
+                if record.status == "pending":
+                    record.status = "failed"
+                    record.reason = type(exc).__name__
+                    record.elapsed_seconds = round(time.monotonic() - started, 2)
             if frames:
                 self._record_visual_frames(
                     job,
@@ -644,6 +697,7 @@ class JobManager:
                 continue
             try:
                 job.message = f"Preparing visual scene guide {scene.scene_index}/{len(scenes)}"
+                job.context_activity = job.message
                 frames = await self.vision.extract_for_scene(
                     job.id,
                     job.video_path,
@@ -1009,12 +1063,7 @@ class JobManager:
         job.estimated_completion_at = datetime.now(timezone.utc) + timedelta(seconds=eta_seconds)
 
     def _batch_lines_for_index(self, job: TranslationJob, batch_index: int) -> list[SubtitleLine]:
-        if batch_index <= 0:
-            return []
-        batches = chunk_lines(job.original_lines, job.settings.batch_size)
-        if batch_index > len(batches):
-            return []
-        return batches[batch_index - 1]
+        return job.batch_lines(batch_index)
 
     def _context_for_line(self, job: TranslationJob, position: int) -> SessionContext | None:
         issue = None
@@ -1297,6 +1346,8 @@ class JobManager:
             + (f" ({trigger})" if trigger else ""),
             save=False,
         )
+        if job.speaker_analysis:
+            visual_options["dialogue"] = DialogueEvidence(job.original_lines, job.speaker_analysis)
         revised_line, stats = await self.translator.retranslate_line(
             job.settings,
             source_line,
@@ -1423,6 +1474,10 @@ class JobManager:
             settings=settings,
             original_srt=original_srt,
             original_lines=lines,
+            batch_ends=(
+                dialogue_ends(lines, settings.batch_size, settings.source_language)
+                if settings.intelligent_batching else []
+            ),
             reference_tracks=reference_tracks,
             reference_uploads=reference_uploads,
             video_filename=video_filename,
@@ -1481,6 +1536,8 @@ class JobManager:
                 modes.append("visual scene context")
             if settings.adaptive_vision:
                 modes.append("adaptive clarification")
+            if settings.speaker_mode != "off":
+                modes.append("speaker analysis")
             self._append_log(
                 job,
                 "info",
@@ -1518,6 +1575,10 @@ class JobManager:
             settings=settings,
             original_srt=source_srt,
             original_lines=source_lines,
+            batch_ends=(
+                dialogue_ends(source_lines, settings.batch_size, settings.source_language)
+                if settings.intelligent_batching else []
+            ),
             translated_srt=translated_srt,
             translated_lines=translated_lines,
             review_cue_properties=cue_properties,
@@ -1737,6 +1798,7 @@ class JobManager:
             )
         ]
         chunk_size = max(1, int(job.settings.batch_size or 1))
+        dialogue = DialogueEvidence(job.original_lines, job.speaker_analysis) if job.speaker_analysis else None
         if len(candidates) < chunk_size and not force:
             return
         chunks = [
@@ -1766,6 +1828,7 @@ class JobManager:
                         "source_text": issue.source_text,
                         "current_translation": issue.translated_text,
                         "nearby_lines": neighbors,
+                        **(dialogue.recovery_fields(issue.position) if dialogue else {}),
                     }
                 )
             try:
@@ -1813,6 +1876,8 @@ class JobManager:
                     continue
 
                 corrected_text = str(decision.get("text") or "").strip()
+                proposed = corrected_text
+                corrected_text = restore_recovery_layout(source_line.text, proposed)
                 corrected_line = SubtitleLine(
                     position=position,
                     text=corrected_text,
@@ -1829,6 +1894,11 @@ class JobManager:
                     ),
                 )
                 if corrected_text and not validation.suspicious_positions and not validation.failed:
+                    if corrected_text != proposed:
+                        self._append_log(job, "info", f"Restored layout for corrected cue {position + 1}", save=False)
+                    if dialogue and position in dialogue.analysis.hints:
+                        self._append_log(job, "info", f"Corrected cue {position + 1} with agreement hints "
+                                         f"{dialogue.analysis.hints[position]} · {corrected_text[:180]!r}", save=False)
                     translated_by_position[position] = corrected_line
                     replacement = SubtitleValidationIssue(
                         position=position,
@@ -1848,9 +1918,11 @@ class JobManager:
                         position=position,
                         status="error",
                         source_text=source_line.text,
-                        translated_text=corrected_text or issue.translated_text,
+                        translated_text=translated_by_position.get(position, source_line).text,
                         reason_codes=["unchanged_adjudication", "unchanged_from_source"],
-                        notes=["Batched adjudication requested a translation but did not return one that passed validation."],
+                        notes=["Batched adjudication requested a translation but did not return one that passed validation.",
+                               validation.reason or "Candidate did not clear the unchanged-text check.",
+                               f"Rejected candidate · {corrected_text}" if corrected_text else "No candidate returned."],
                         batch_index=issue.batch_index,
                     )
                 self._merge_validation_issues(job, [replacement])
@@ -1866,6 +1938,53 @@ class JobManager:
             job.translated_lines = [translated_by_position[position] for position in sorted(translated_by_position)]
         self._save_state()
 
+    async def _prepare_context(self, job: TranslationJob) -> None:
+        if job.settings.structured_context and job.session_context is None:
+            job.message = "Building initial context card"
+            job.context_activity = job.message
+            self._append_log(job, "info", job.message, save=False)
+            initial_context = await self.translator.build_initial_context(
+                job.settings, job.original_lines,
+                log_event=lambda level, message: self._append_log(job, level, message),
+            )
+            if job.session_context is None:
+                self._record_context(job, initial_context)
+                self._append_log(job, "info", "Initial context card ready", save=False)
+            self._save_state()
+        if job.settings.visual_scene_context and job.video_path and not (job.pause_requested or job.stop_requested):
+            await self._build_visual_scene_contexts(job)
+
+    async def _prepare_translation(self, job: TranslationJob) -> DialogueEvidence | None:
+        if job.settings.speaker_mode == "off" or not job.video_path:
+            try:
+                await self._prepare_context(job)
+            finally:
+                job.context_activity = ""
+            return None
+        args = (job, self.translator._chat_json, _language_prompt_label(job.settings.target_language),
+                lambda level, message: self._append_log(job, level, message, save=False), self._save_state)
+        # Only local audio work may overlap the context pipeline. Keep requests
+        # to the user's model serial, including when the audio is already cached.
+        audio = None
+        if not job.speaker_analysis or job.speaker_analysis.stage == "audio":
+            audio = asyncio.create_task(prepare_speakers(
+                *args, previous=tuple(self.jobs.values()), audio_only=True))
+        try:
+            await self._prepare_context(job)
+            job.context_activity = ""
+            if audio:
+                await audio
+        finally:
+            job.context_activity = ""
+            if audio and not audio.done():
+                audio.cancel()
+                await asyncio.gather(audio, return_exceptions=True)
+        if not (job.pause_requested or job.stop_requested):
+            await prepare_speakers(*args)
+            if job.speaker_analysis and job.speaker_analysis.stage == "ready":
+                return DialogueEvidence(job.original_lines, job.speaker_analysis)
+        return None
+
     async def _run_job(self, job_id: str) -> None:
         job = self.jobs[job_id]
         try:
@@ -1878,34 +1997,21 @@ class JobManager:
             if job.started_at is None:
                 job.started_at = datetime.now(timezone.utc)
             self._append_log(job, "info", "Translation started", save=False)
+            self._append_log(job, "info",
+                f"Runtime · {job.settings.model} · thinking {job.settings.thinking_mode} · "
+                f"{job.settings.max_completion_tokens} output tokens · batch size {job.settings.batch_size} · "
+                f"speaker mode {job.settings.speaker_mode} · adaptive vision {job.settings.adaptive_vision}",
+                save=False)
             subtitles, _ = parse_srt_text(job.original_srt)
-            batches = chunk_lines(job.original_lines, job.settings.batch_size)
+            dialogue = await self._prepare_translation(job)
+            if job.stop_requested:
+                raise TranslationStopRequested
+            if job.pause_requested:
+                self._mark_job_paused(job, "Paused during translation preparation")
+                return
+            batches = job.batches()
             job.total_batches = len(batches)
             self._refresh_job_eta(job)
-
-            if job.settings.structured_context and job.session_context is None:
-                self._append_log(job, "info", "Building initial context card", save=False)
-                initial_context = await self.translator.build_initial_context(
-                    job.settings,
-                    job.original_lines,
-                    log_event=lambda level, message: self._append_log(job, level, message),
-                )
-                if job.session_context is None:
-                    self._record_context(job, initial_context)
-                    self._append_log(job, "info", "Initial context card ready", save=False)
-                self._save_state()
-                if job.pause_requested:
-                    self._mark_job_paused(job, "Paused after initial context")
-                    return
-
-            if (
-                job.settings.visual_scene_context
-                and job.video_path
-            ):
-                await self._build_visual_scene_contexts(job)
-                if job.pause_requested:
-                    self._mark_job_paused(job, "Paused after visual scene guide")
-                    return
 
             for batch_index in range(job.current_batch, len(batches)):
                 if job.stop_requested:
@@ -1953,6 +2059,8 @@ class JobManager:
 
                 if work_lines:
                     recovery_options = {"recovery_only": True} if previous_attempt is not None else {}
+                    if dialogue:
+                        recovery_options["dialogue"] = dialogue
                     translated_batch, updated_context, batch_stats = await self.translator.translate_batch(
                         job.settings,
                         work_lines,
@@ -2102,6 +2210,7 @@ class JobManager:
                 job.translated_lines,
                 log_event=lambda level, message: self._append_log(job, level, message, save=False),
                 should_pause=lambda: job.pause_requested,
+                source_batches=job.batches(),
             )
         except ReviewPauseRequested:
             self._mark_job_paused(job, "Review paused. Resume to restart subtitle validation.")

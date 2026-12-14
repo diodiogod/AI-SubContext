@@ -4,10 +4,10 @@
 [![Stars](https://img.shields.io/github/stars/diodiogod/ai-subcontext?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext/stargazers)
 [![Issues](https://img.shields.io/github/issues/diodiogod/ai-subcontext?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext/issues)
 [![Forks](https://img.shields.io/github/forks/diodiogod/ai-subcontext?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext/network/members)
-[![Version](https://img.shields.io/badge/version-0.4.2-1f6feb?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext)
+[![Version](https://img.shields.io/badge/version-0.5.1-1f6feb?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext)
 [![Ko-Fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/diogogo)
 
-# AI SubContext v0.4.2
+# AI SubContext v0.5.1
 
 Make quality subtitles with live context control using local models.
 
@@ -60,6 +60,7 @@ Right now, testing has been centered on [LM Studio](https://lmstudio.ai/) using 
 - choose source language, target language, model, and base URL
 - add secondary subtitle languages as aligned reference tracks to help the model resolve ambiguity
 - process subtitles in batches with live status and progress tracking
+- enable **Intelligent batching** under **Advanced runtime settings** to choose breaks from subtitle timing and punctuation, with extra reply cues for English. Batch Size remains a hard maximum. The planner uses no model calls and preserves the number of planned batches. Exact multiples of Batch Size leave no room to move a break.
 - validate an already translated `.srt` against the source without retranslating the whole file to fix or check untranslated segments.
 
 ### Context Control
@@ -107,6 +108,38 @@ Linux:
 ```bash
 ./start_linux.sh
 ```
+
+## Translation recovery and diagnostics
+
+The app converts straight double quotes in subtitle dialogue to typographic quotes for the model. It leaves the source file intact and keeps the model's output punctuation. No extra inference is needed for normalization. Validation checks the surrounding dialogue separately from short retained terms, character names and glossary entries marked for preservation. Longer copied speech and incomplete quotations can still trigger recovery.
+
+New translations default to thinking **On**. Saved choices are respected. Select **Server default** for endpoints that do not accept `enable_thinking`. The standard output budget is 3,600 tokens per request.
+
+The app checks for copied dialogue, text cut off before a quotation and missing formatting. It restores supported positioning tags and clearly marked speaker breaks before validation. If a large retry copies most of its input again, the app tries smaller groups once. A model can still produce fluent but incorrect translations or miss a short reply.
+
+The job history keeps the full log. Look for **Unchanged before validation**, **Word forms** and **Attempting JSON repair** to diagnose a run. Word-form entries include local model candidates and selection reasons. Set `SUBTITLE_LOG_INVALID_JSON=1` before startup to include up to 320 characters of model output around a JSON decoding failure. This optional excerpt can contain dialogue. Review logs before sharing them.
+
+## Optional speaker and listener context
+
+For English subtitles, choose **Automatic agreement hints** under **Context strategy**, then select the matching video. Use a vision-capable model. The app compares voices locally and sends sample frames and dialogue to your configured model. Short replies, overlapping speech and offscreen speakers can lead to incorrect hints.
+
+Under **Video context**, check **Speaker analysis audio track**. Auto prefers English even when a dub is the default. Pick a stream explicitly if the tags are wrong or several English tracks are present. With the upload fallback, **Scan tracks** uploads a temporary copy before the job upload. A local path avoids both transfers.
+
+**Hints + generated word forms** adds two model calls per group of up to 25 candidate phrases. **Intelligent batching** can use speaker turns without extra model calls.
+
+**Reuse compatible speaker analysis** is on by default. Keep a completed job in history and select the same local video and audio track for a rerun. The app checks file metadata, the voice model, subtitle timings and which lines qualify for analysis. A new upload may count as a different file. Changing batch size or output token limit still allows reuse. Turn this option off to force a fresh speaker pass.
+
+The job log shows which results were reused. A change of translation model can keep voice groups while refreshing roles. Changing target language refreshes word forms. The app rebuilds dialogue hints and speaker-aware batches for the new job. The cache stores derived results in job history without saving extracted audio or voice embeddings.
+
+On a fresh run, voice analysis can run alongside context preparation. FFmpeg reads one section ahead and skips gaps of at least 20 seconds between eligible cues, allowing two seconds of preroll. The logged skipped_media value measures seconds of source material skipped. Model requests remain sequential. The audio and embedding times overlap, so use elapsed time for comparisons.
+
+For a new installation, put FFmpeg and FFprobe on PATH, install `requirements-speakers.txt` in the app environment and place `wespeaker_en_voxceleb_resnet34_LM.onnx` in `data/speaker_models/` or the directory specified by `SUBTITLE_SPEAKER_MODELS`. The weights are separate from the repository.
+
+### Optional NVIDIA acceleration
+
+CPU is the default. With a CUDA worker installed and NVIDIA GPUs visible to nvidia-smi, **Voice analysis device** appears when you enable speaker context. Select any listed card, including the only GPU on a single-card system. Sharing the translation GPU can increase VRAM pressure. The browser remembers the card by UUID. A cache hit skips GPU startup. If the selected card becomes unavailable during a job or the worker fails, the app logs a warning and continues on CPU.
+
+Use a separate Python environment for the worker. Set **SUBTITLE_VOICE_PYTHON** to its absolute Python executable path before starting the app, or create the environment in **data/speaker_models/cuda-env**. The tested Windows configuration used Python 3.10, PyTorch 2.1.2+cu118, onnxruntime-gpu 1.17.1, numpy 1.24.4 and kaldi-native-fbank 1.23.3. Install these in the worker environment only. Keep the regular speaker dependencies in the app for CPU fallback and clustering. The worker uses the same WeSpeaker model and releases its GPU after audio processing.
 
 ## Notes
 

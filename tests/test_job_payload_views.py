@@ -222,6 +222,10 @@ class JobPayloadViewTests(unittest.TestCase):
                 "source_language",
                 "target_language",
                 "batch_size",
+                "intelligent_batching",
+                "speaker_mode",
+                "speaker_audio_stream",
+                "thinking_mode",
                 "structured_context",
                 "visual_scene_context",
                 "adaptive_vision",
@@ -337,6 +341,17 @@ class JobPayloadViewTests(unittest.TestCase):
 
         self.assertLess(summary_size, full_size * 0.15)
         self.assertLess(review_size, full_size * 0.35)
+
+    def test_planned_boundaries_before_a_snapshot_exists(self):
+        job = self.job.model_copy(update={
+            "batch_context_snapshots": [],
+            "batch_ends": [8, 17],
+            "original_lines": self.job.original_lines[:17],
+        })
+        self.assertEqual(_job_review_payload(job)["batch_ends"], [8, 17])
+        self.assertEqual(_batch_context_payload(job, 1)["end_position"], 7)
+        self.assertEqual(_batch_context_payload(job, 2)["start_position"], 8)
+        self.assertIsNone(_batch_context_payload(job, 3))
 
     def test_batch_context_payload_loads_saved_and_derived_cards_safely(self) -> None:
         saved = _batch_context_payload(self.job, 1)

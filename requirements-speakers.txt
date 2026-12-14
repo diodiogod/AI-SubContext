@@ -1,0 +1,5 @@
+# Optional local speaker analysis for Subtitle Studio
+numpy>=1.26,<3
+scipy>=1.12,<2
+Pillow>=10,<13
+sherpa-onnx==2.0.4

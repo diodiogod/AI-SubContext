@@ -15,6 +15,12 @@ class TranslationSettings(BaseModel):
     target_language: str = Field(...)
     target_language_tips: str = Field(default="", max_length=2000)
     title: str = Field(default="")
+    intelligent_batching: bool = False
+    speaker_mode: Literal["off", "hints", "forms"] = "off"
+    speaker_audio_stream: int = Field(default=-1, ge=-1)
+    speaker_device: str = Field(default="cpu", pattern=r"^(cpu|GPU-[a-fA-F0-9-]{36})$")
+    reuse_speaker_analysis: bool = True
+    thinking_mode: Literal["default", "on", "off"] = "default"
     batch_size: int = Field(default=10, ge=1, le=100)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     structured_context: bool = Field(default=True)

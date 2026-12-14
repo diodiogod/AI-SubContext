@@ -99,6 +99,18 @@ const initialCardMaxCharsInput = document.getElementById("initial_card_max_chars
 const initialCardEstimate = document.getElementById("initial-card-estimate");
 const adaptiveVisionInput = document.getElementById("adaptive_vision");
 const visualSceneContextInput = document.getElementById("visual_scene_context");
+const speakerMode = document.getElementById("speaker_mode");
+const voiceDevice = document.getElementById("speaker_device");
+let desiredVoiceDevice = "cpu";
+const audioTrack = document.getElementById("speaker_audio_stream");
+const trackStatus = document.getElementById("audio-track-status");
+const scanAudio = document.getElementById("scan-audio");
+const trackLink = document.getElementById("speaker-track-link");
+const speakersEnabled = () => Boolean(speakerMode?.value && speakerMode.value !== "off");
+let trackScan = null;
+let trackTimer = null;
+let trackSource = null;
+let automaticTrack = "";
 const visionControls = document.getElementById("vision-controls");
 const sceneVisionControls = document.getElementById("scene-vision-controls");
 const adaptiveVisionControls = document.getElementById("adaptive-vision-controls");
@@ -583,6 +595,54 @@ function refreshVisionRails(root = document) {
     }
     updateVisionRailFocus(rail);
   }
+}
+
+function visualQuestions(job) {
+  const questions = [...(job.visual_questions || [])];
+  // Older jobs repeat the same question on every frame used to answer it.
+  for (const frame of job.visual_frames || []) {
+    for (const detail of frame.details || []) {
+      if (!detail.question || questions.some(q => q.batch_index === frame.batch_index &&
+        q.position === detail.position && q.question === detail.question)) continue;
+      questions.push({ ...detail, batch_index: frame.batch_index, timestamp_ms: frame.timestamp_ms,
+        status: frame.status === "used" ? (detail.revised ? "revised" : "unchanged") : frame.status });
+    }
+  }
+  return questions.map(q => {
+    const scene = job.visual_scene_contexts?.find(s => s.start_position <= q.position && s.end_position >= q.position);
+    const time = job.original_lines?.[q.position]?.start_time?.split(",")[0] ||
+      (q.timestamp_ms != null ? formatMediaTime(q.timestamp_ms) : "");
+    const location = [time, scene && `Scene ${scene.scene_index}`, `Line ${q.position + 1}`, `Batch ${q.batch_index}`].filter(Boolean).join(" · ");
+    return { ...q, location };
+  });
+}
+
+function renderLiveQuestions(job) {
+  if (job.status !== "processing") return "";
+  const pending = visualQuestions(job).filter(q => q.status === "pending");
+  if (!pending.length) return "";
+  return `<aside class="live-questions" role="status">
+    <strong>Checking video evidence</strong>
+    ${pending.map(q => `<div class="job-meta">${escapeHtml(q.location)}</div><div>${escapeHtml(q.question)}</div>`).join("")}
+    <small>Automatic check · Results in Logs → Vision</small>
+  </aside>`;
+}
+
+function renderQuestionHistory(questions) {
+  if (!questions.length) return "";
+  return `<div class="issue-list question-history"><strong>Visual questions · ${questions.length}</strong>
+    ${[...questions].reverse().map(q => {
+      const outcome = [q.status, q.answer, q.answer && `${q.confidence} confidence`, q.reason,
+        q.frame_count && `${q.frame_count} frames`, q.elapsed_seconds != null && `${q.elapsed_seconds}s`].filter(Boolean);
+      return `<article class="issue-entry">
+        <div class="job-meta">${escapeHtml(q.location)}</div>
+        <strong>${escapeHtml(q.question)}</strong>
+        <div>${escapeHtml(outcome.join(" · "))}</div>
+        ${[["Source", q.source_text], ["Draft", q.provisional_translation], ["Alternative", q.alternative_translation],
+          ["Revised", q.revised && q.final_translation], ["Why it matters", q.translation_impact]]
+          .filter(([, value]) => value).map(([label, value]) => `<div class="issue-copy"><b>${label}</b> · ${escapeHtml(value)}</div>`).join("")}
+      </article>`;
+    }).join("")}</div>`;
 }
 
 function renderVisionTimeline(job, compact = false, location = "timeline") {
@@ -1311,7 +1371,22 @@ async function fetchRuntimeDefaults() {
   }
 }
 
+function updateOutputBudgetNotice() {
+  const notice = document.getElementById("output-budget-notice");
+  const value = document.getElementById("output-budget-value");
+  if (!notice || !value) return;
+  const limit = Number(collectRuntimeOverridePayload().max_completion_tokens);
+  const standard = Number(runtimeDefaults.max_completion_tokens);
+  value.textContent = limit > 0 ? limit.toLocaleString("en-US") : "Unavailable";
+  notice.textContent = "";
+  if (standard > 0 && limit > 0) {
+    notice.textContent = limit === standard ? "App default" : `App default ${standard.toLocaleString("en-US")}`;
+    if (limit < standard) notice.textContent += " · Large batches may be cut short.";
+  }
+}
+
 function applyRuntimeDefaults(force = false) {
+  updateOutputBudgetNotice();
   for (const fieldId of RUNTIME_DEFAULT_FIELD_IDS) {
     const field = document.getElementById(fieldId);
     if (!field || !(fieldId in runtimeDefaults)) continue;
@@ -1358,6 +1433,10 @@ function loadSettings() {
   for (const [key, value] of Object.entries(settings)) {
     const field = document.getElementById(key);
     if (!field) continue;
+    if (field === voiceDevice) {
+      restoreVoiceDevice(value);
+      continue;
+    }
     if (field.type === "checkbox") {
       field.checked = Boolean(value);
     } else {
@@ -1573,7 +1652,91 @@ function updateSelectedVideoFileLabel() {
     }
   }
   if (clearLocalVideoBtn) clearLocalVideoBtn.hidden = !localPath && !reusableVideoSource;
+  refreshAudioSource();
   updateVisionControls();
+}
+
+function trackLabel(track, order) {
+  let language = track.language;
+  try {
+    language = new Intl.DisplayNames(["en"], { type: "language" }).of(track.language) || language;
+  } catch (_) {}
+  if (!language || track.language === "und") language = "Unspecified language";
+  const channels = track.layout || (track.channels ? `${track.channels} channels` : "");
+  return [`Track ${order} · ${language}`, track.title, channels, track.codec?.toUpperCase(),
+    track.default ? "Default" : "", track.commentary ? "Commentary" : "", `Stream #${track.index}`]
+    .filter(Boolean).join(" · ");
+}
+
+function updateTrackSummary() {
+  if (!audioTrack) return;
+  const selected = audioTrack.selectedOptions[0]?.textContent || "";
+  const current = audioTrack.value === "-1" ? automaticTrack : selected;
+  if (current) trackStatus.textContent = current;
+  trackLink.textContent = current ? `Audio · ${current.split(" · ").slice(0, 2).join(" · ")}` : "Choose audio track";
+}
+
+function refreshAudioSource() {
+  if (!audioTrack) return;
+  const local = localVideoPathInput?.value.trim();
+  const file = videoFileInput?.files?.[0];
+  const source = local || file || reusableVideoSource || null;
+  if (source === trackSource) return;
+  trackSource = source;
+  clearTimeout(trackTimer);
+  trackTimer = null;
+  trackScan?.abort();
+  trackScan = null;
+  automaticTrack = "";
+  scanAudio.disabled = false;
+  document.getElementById("audio-track-panel").hidden = !source;
+  audioTrack.replaceChildren(new Option("Auto · prefer English", "-1"));
+  audioTrack.disabled = false;
+  trackStatus.textContent = "";
+  updateTrackSummary();
+  if (!source) return;
+  if (file && !local) {
+    trackStatus.textContent = "Scan tracks uploads a temporary copy for inspection. Auto checks the job upload when you start.";
+    return;
+  }
+  trackStatus.textContent = "Reading audio tracks…";
+  trackTimer = setTimeout(() => readAudioTracks(reusableVideoSource?.stream ?? -1), 350);
+}
+
+async function readAudioTracks(preferred = -1) {
+  clearTimeout(trackTimer);
+  trackTimer = null;
+  trackScan?.abort();
+  const data = new FormData();
+  const local = localVideoPathInput?.value.trim();
+  const file = videoFileInput?.files?.[0];
+  if (local) data.append("local_video_path", local);
+  else if (file) data.append("video_file", file);
+  else if (reusableVideoSource) data.append("reuse_video_job_id", reusableVideoSource.jobId);
+  else return;
+  const controller = new AbortController();
+  trackScan = controller;
+  scanAudio.disabled = audioTrack.disabled = true;
+  trackStatus.textContent = "Reading audio tracks…";
+  try {
+    const response = await fetch("/api/video/audio-tracks", { method: "POST", body: data, signal: controller.signal });
+    if (!response.ok) throw new Error(await responseErrorDetail(response, "Cannot inspect this video."));
+    const { tracks, automatic } = await response.json();
+    if (controller.signal.aborted) return;
+    const options = tracks.map((track, i) => new Option(trackLabel(track, i + 1), String(track.index)));
+    automaticTrack = options.find(o => o.value === String(automatic))?.textContent || "";
+    audioTrack.replaceChildren(new Option(automaticTrack ? `Auto · ${automaticTrack}` : "Select an audio track", "-1"), ...options);
+    if (options.some(o => o.value === String(preferred))) audioTrack.value = String(preferred);
+    trackStatus.textContent = tracks.length ? "No English track identified. Choose the original dialogue." : "No audio tracks found.";
+    updateTrackSummary();
+  } catch (error) {
+    if (!controller.signal.aborted) trackStatus.textContent = error.message;
+  } finally {
+    if (trackScan === controller) {
+      scanAudio.disabled = audioTrack.disabled = false;
+      trackScan = null;
+    }
+  }
 }
 
 function acceptSelectedVideo() {
@@ -1586,7 +1749,7 @@ function acceptSelectedVideo() {
     if (localVideoPathInput) localVideoPathInput.value = "";
   }
   if (file && visualSceneContextInput && adaptiveVisionInput) {
-    if (!visualSceneContextInput.checked && !adaptiveVisionInput.checked) {
+    if (!visualSceneContextInput.checked && !adaptiveVisionInput.checked && !speakersEnabled()) {
       visualSceneContextInput.checked = true;
     }
     saveSettings();
@@ -1604,7 +1767,7 @@ function acceptLocalVideoPath() {
     reusableVisualContextVideoChanged = Boolean(reusableVisualContextSource);
     if (videoFileInput) videoFileInput.value = "";
     if (visualSceneContextInput && adaptiveVisionInput) {
-      if (!visualSceneContextInput.checked && !adaptiveVisionInput.checked) {
+      if (!visualSceneContextInput.checked && !adaptiveVisionInput.checked && !speakersEnabled()) {
         visualSceneContextInput.checked = true;
       }
       saveSettings();
@@ -1674,10 +1837,40 @@ function clearLocalVideo() {
   updateSelectedVideoFileLabel();
 }
 
+function restoreVoiceDevice(value) {
+  desiredVoiceDevice = value;
+  voiceDevice.value = Array.from(voiceDevice.options).some(o => o.value === value) ? value : "cpu";
+}
+
+async function loadVoiceDevices() {
+  try {
+    const response = await fetch("/api/voice-devices");
+    if (!response.ok) return;
+    const devices = await response.json();
+    for (const {id, name} of devices) {
+      const label = devices.filter(d => d.name === name).length > 1 ? name + " · " + id.slice(-6) : name;
+      voiceDevice.add(new Option(label, id));
+    }
+    restoreVoiceDevice(desiredVoiceDevice);
+    document.getElementById("speaker-device-option").hidden = !speakersEnabled() || !devices.length;
+  } catch (_) {
+    voiceDevice.value = "cpu";
+  }
+}
+
 function updateVisionControls() {
+  document.getElementById("speaker-device-option").hidden = !speakersEnabled() || voiceDevice.options.length < 2;
+  document.getElementById("speaker-reuse-option").hidden = !speakersEnabled();
   const sceneEnabled = Boolean(visualSceneContextInput?.checked);
   const adaptiveEnabled = Boolean(adaptiveVisionInput?.checked);
-  const enabled = sceneEnabled || adaptiveEnabled;
+  const enabled = sceneEnabled || adaptiveEnabled || speakersEnabled();
+  if (trackLink) {
+    trackLink.hidden = !speakersEnabled();
+    document.getElementById("speaker-description").textContent = speakersEnabled()
+      ? "English subtitles only. Audio stays local. The configured vision model receives dialogue and up to 18 frames."
+        + (speakerMode.value === "forms" ? " Extra requests generate optional word forms." : "")
+      : "Match recurring voices with dialogue and frames. Requires English subtitles, a source video and a vision model.";
+  }
   if (visionControls) visionControls.hidden = !enabled;
   if (sceneVisionControls) sceneVisionControls.hidden = !sceneEnabled;
   if (adaptiveVisionControls) adaptiveVisionControls.hidden = !adaptiveEnabled;
@@ -1692,6 +1885,7 @@ function updateVisionControls() {
     const modes = [
       sceneEnabled ? "scene guides before translation" : "",
       adaptiveEnabled ? "evidence-based doubt resolution during translation" : "",
+      speakersEnabled() ? "speaker analysis" : "",
     ].filter(Boolean);
     const videoName = localPath.split(/[\\/]/).pop()
       || video?.name
@@ -1948,7 +2142,16 @@ function timeoutInfoAttrs(timeoutInfo) {
   return ` data-live-timeout="true" data-timeout-started-ms="${escapeHtml(String(timeoutInfo.startedAtMs))}" data-timeout-seconds="${escapeHtml(String(timeoutInfo.configuredTimeout))}"`;
 }
 
+function updatePreparationTimers() {
+  for (const timer of document.querySelectorAll("[data-job-start-ms]")) {
+    const elapsed = (Date.now() - Number(timer.dataset.jobStartMs)) / 1000;
+    const label = formatDuration(elapsed) || "0s";
+    if (timer.textContent !== label) timer.textContent = label;
+  }
+}
+
 function updateLiveTimeoutDisplays() {
+  updatePreparationTimers();
   const nodes = document.querySelectorAll("[data-live-timeout='true']");
   for (const node of nodes) {
     const startedAtMs = Number(node.dataset.timeoutStartedMs || 0);
@@ -1984,6 +2187,80 @@ function latestTimeoutWarning(job) {
   const batch = hasBatchIndex(timeoutLog.batch_index) ? `Batch ${Number(timeoutLog.batch_index)}` : "A model request";
   const configuredTimeout = Math.max(15, Number(job?.settings?.request_timeout_seconds || 120));
   return `${batch} hit the ${configuredTimeout}s request timeout. The model server may still be generating that abandoned request; if retries stall, cancel it in the model server. You can raise Request Timeout in Prompt Lab > Safety Controls.`;
+}
+
+// The live message advances between log entries (notably for each audio section).
+// Both full jobs and the polling summaries carry the same speaker stage.
+function preparationActivity(job) {
+  if (job?.status !== "processing" || job.job_kind === "review" || job.active_batch_index) return null;
+  const settings = job.settings || {};
+  const summary = job.speaker_summary || {};
+  const message = String(summary.context_activity ||
+    (summary.stage === "audio" && summary.audio_progress) || job.message || "");
+  const latest = job.latest_log || job.logs?.at(-1);
+  const phases = [
+    ["audio", `Analyzing voices on ${summary.device || "CPU"}`, "Audio", "Section"],
+    ["cast", "Matching voices to dialogue and frames", "Voice matching", "Grid"],
+    ["forms", "Generating agreement forms", "Word forms", "Group"],
+    ["card", "Building the first context card", "Context card"],
+    ["scene", "Preparing visual scene guides", "Scene guides", "Guide"],
+    ["translate", "Translating subtitles", "Translation"],
+  ];
+  let stage = summary.stage;
+  if (/^Prepar(ing|ed) visual scene guide /.test(message)) stage = "scene";
+  else if (!job.session_context && settings.structured_context && !job.current_batch &&
+    (latest?.message === "Building initial context card" || message === "Building initial context card" ||
+     ["ready", "skipped"].includes(stage))) stage = "card";
+  const index = phases.findIndex(([key]) => key === stage);
+  if (index < 0 || stage === "translate") return null;
+  const [, title, short, unit] = phases[index];
+  const enabled = { forms: settings.speaker_mode === "forms", card: settings.structured_context && !job.session_context,
+    scene: settings.visual_scene_context, cast: true, translate: true };
+  let next = phases.slice(index + 1).find(([key]) => enabled[key])[2];
+  if ("context_activity" in summary) {
+    const needsCast = !summary.cast_complete;
+    const needsForms = enabled.forms && !summary.forms_complete;
+    if (summary.context_activity && !["ready", "skipped"].includes(summary.stage)) {
+      next = stage === "card" && enabled.scene ? "Scene guides"
+        : needsCast ? "Voice matching" : needsForms ? "Word forms" : "Translation";
+    } else if (stage === "cast" || stage === "forms") {
+      next = stage === "cast" && needsForms ? "Word forms" : "Translation";
+    }
+  }
+  if (job.pause_requested) next = "Pausing";
+  if (job.stop_requested) next = "Stopping";
+  const match = message.match(/(?:audio section|grid|group|visual scene guide) (\d+)\/(\d+)(?: · |$)/i);
+  const current = Number(match?.[1]), total = Number(match?.[2]);
+  const counted = unit && current > 0 && current <= total;
+  const count = counted ? `${unit} ${current} of ${total}` : "";
+  const done = stage === "scene" ? Number(job.visual_scene_count ?? job.visual_scene_contexts?.length ?? 0)
+    : current - 1;
+  let detail = {
+    audio: summary.audio_label || "Reading the selected audio track",
+    cast: `${summary.voices} recurring voices · Comparing dialogue with video frames`,
+    forms: `${summary.cues} subtitle lines with agreement hints · Generating word choices`,
+    card: `${settings.model || "The model"} is analyzing the source subtitles.`,
+    scene: `${done} ${done === 1 ? "guide" : "guides"} ready · Analyzing frames and dialogue before translation`,
+  }[stage];
+  if (summary.context_activity && summary.audio_progress) {
+    detail += ` · In parallel on ${summary.device || "CPU"} · ${summary.audio_progress} · ${summary.audio_label}`;
+  } else if (summary.reused) {
+    detail += ` · Reused ${summary.reused}`;
+  }
+  return { title, short, count, detail, next, done: counted ? done : 0, total: counted ? total : 0 };
+}
+
+function renderPreparation(job, activity) {
+  const { title, detail, next, count, done, total } = activity;
+  const started = Date.parse(job.started_at);
+  const elapsed = Number.isFinite(started)
+    ? `<span>Since job start <time data-job-start-ms="${started}"></time></span>` : "";
+  return `<section class="job-preparation">
+    <header role="status"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(count)}</span></header>
+    ${total ? `<progress aria-label="${escapeHtml(title)}" aria-valuetext="${escapeHtml(count)}" value="${done}" max="${total}"></progress>` : ""}
+    <div>${escapeHtml(detail)}</div>
+    <footer>${elapsed}<span>Next · ${escapeHtml(next)}</span></footer>
+  </section>`;
 }
 
 function runtimeActivity(job) {
@@ -2022,6 +2299,8 @@ function runtimeActivity(job) {
 }
 
 function renderRuntimeActivity(job, compact = false) {
+  const preparation = preparationActivity(job);
+  if (preparation) return renderPreparation(job, preparation);
   const activity = runtimeActivity(job);
   if (!activity) return "";
   return `
@@ -2842,6 +3121,7 @@ function renderContext(job) {
           "error",
         )}
       </div>
+      ${renderLiveQuestions(job)}
       ${renderVisionTimeline(job, true, "active")}
       <details class="active-context-details" data-active-context="${escapeHtml(job.id)}" ${expandedActiveContext.has(job.id) ? "open" : ""}>
         <summary>
@@ -2959,6 +3239,7 @@ function toggleJobPin(jobId) {
 }
 
 window.addEventListener("storage", event => {
+  if (event.key === STORAGE_KEY || event.key === null) updateOutputBudgetNotice();
   if (event.key !== PINNED_JOBS_KEY) return;
   pinnedJobIds = readPinnedJobs();
   renderJobs(currentJobs);
@@ -3211,21 +3492,24 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
     const targetLanguage = escapeHtml(job?.settings?.target_language || "n/a");
     const model = escapeHtml(job?.settings?.model || "No model");
     const selectedClass = job.id === selectedJobsLibraryId ? " is-selected" : "";
+    const prep = preparationActivity(job);
     const pinMark = isJobPinned(job.id) ? '<span class="job-pin-mark" aria-hidden="true">★</span> ' : "";
     return `
       <article class="modern-job-row${selectedClass}" data-job-id="${escapeHtml(job.id)}" tabindex="0" aria-current="${job.id === selectedJobsLibraryId}" aria-label="${title}, ${sourceLanguage} to ${targetLanguage}, ${escapeHtml(job.status)}${pinMark ? ", pinned" : ""}">
         <div class="modern-job-row-identity">
           ${statusBadge(job.status)}
           <strong title="${title}">${pinMark}${title}</strong>
-          <span title="${filename}">${filename}</span>
+          <span title="${filename}">${prep ? escapeHtml([prep.short, prep.count].filter(Boolean).join(" · ")) : filename}</span>
         </div>
         <span class="modern-job-language">${sourceLanguage} → ${targetLanguage}</span>
         <span class="modern-job-model" title="${model}">${model}</span>
-        <div class="modern-job-row-progress">
+        ${prep ? `<div class="modern-job-row-progress"><span>${prep.total ? `${prep.done} / ${prep.total} done` : "Preparing"}</span>
+          ${prep.total ? `<div class="progress" aria-hidden="true"><div class="progress-bar" style="width:${100 * prep.done / prep.total}%"></div></div>` : ""}
+        </div>` : `<div class="modern-job-row-progress">
           <span><strong>${translatedCount}</strong> / ${sourceCount || 0}</span>
           <div class="progress" ${jobProgressAttributes(job, translatedCount, sourceCount)}><div class="progress-bar" style="width:${Math.max(0, Math.min(100, Number(job.progress || 0)))}%"></div></div>
           <small>${formatProgress(job.progress)}</small>
-        </div>
+        </div>`}
         <div class="modern-job-row-validation">
           ${counts.suspect ? `<span class="is-suspect"><strong>${counts.suspect}</strong><small>suspect</small></span>` : ""}
           ${counts.fixed ? `<span class="is-fixed"><strong>${counts.fixed}</strong><small>fixed</small></span>` : ""}
@@ -3296,10 +3580,10 @@ function modernJobLibraryMarkup(jobs, visibleJobs) {
         </div>
         <div class="modern-job-inspector-file">${filename}</div>
         <div class="modern-job-inspector-facts"><span>${sourceLanguage} → ${targetLanguage}</span><span>${model}</span><span>${escapeHtml(kind)}</span></div>
-        <div class="modern-job-inspector-progress">
+        ${preparationActivity(selected) ? renderRuntimeActivity(selected) : `<div class="modern-job-inspector-progress">
           <div><strong>${translatedCount}</strong><span> / ${sourceCount || 0} lines</span><b>${formatProgress(selected.progress)}</b></div>
           <div class="progress" ${jobProgressAttributes(selected, translatedCount, sourceCount)}><div class="progress-bar" style="width:${Math.max(0, Math.min(100, Number(selected.progress || 0)))}%"></div></div>
-        </div>
+        </div>`}
         <div class="modern-job-inspector-health">
           <button data-action="open-workspace" data-id="${selected.id}" data-filter="all"><strong>${translatedCount}</strong><span>translated</span></button>
           <button class="is-suspect" data-action="open-workspace" data-id="${selected.id}" data-filter="suspect"><strong>${counts.suspect}</strong><span>suspect</span></button>
@@ -3420,7 +3704,9 @@ function renderJobs(jobs) {
       || ["processing", "queued", "paused"].includes(selectedModernJob.status))) {
       const markup = window.renderModernContextFallback(selectedModernJob);
       if (fallback?.dataset.overviewJobId !== selectedModernJob.id || activeJobRenderSignature !== markup) {
+        const focusAction = fallback?.contains(document.activeElement) ? document.activeElement.dataset.action : null;
         activeJobCard.innerHTML = markup;
+        if (focusAction) activeJobCard.querySelector(`[data-action="${CSS.escape(focusAction)}"]`)?.focus({ preventScroll: true });
         activeJobRenderSignature = markup;
       }
       activeJobCard.classList.remove("hidden");
@@ -3443,6 +3729,7 @@ function renderJobs(jobs) {
     const inspectorScroll = previousInspector?.scrollTop || 0;
     const previousInspectorId = previousInspector?.dataset.jobId;
     jobsEl.innerHTML = modernJobLibraryMarkup(jobs, visibleJobs);
+    updatePreparationTimers();
     const inspector = jobsEl.querySelector(".modern-job-inspector");
     if (inspector) inspector.scrollTop = inspector.dataset.jobId === previousInspectorId ? inspectorScroll : 0;
     refreshVisionRails(jobsEl);
@@ -3729,8 +4016,15 @@ function setLogTab(tab) {
 function renderBatchModelAttempts(snapshots, open) {
   const batches = (snapshots || []).filter(batch => batch.model_attempts?.length);
   if (!batches.length) return "";
-  return `<details class="log-section" data-model-attempts ${open ? "open" : ""}>
-    <summary>Batch requests</summary>
+  const attempts = batches.flatMap(b => b.model_attempts);
+  const initial = attempts.filter(a => a.stage === "initial");
+  const limited = initial.filter(a => a.finish_reason === "length");
+  const missing = initial.reduce((n, a) => n + (a.missing_cues || 0), 0);
+  const limits = [...new Set(limited.map(a => a.output_token_limit).filter(Boolean))];
+  return `${limited.length ? `<div class="log-section limit-warning"><strong>${limited.length} of ${initial.length} first passes hit the output limit</strong>
+    <div>${limits.length ? escapeHtml(limits.join(" / ")) + " token cap · " : ""}${missing} cues missing or blank before retries. Check the completion token limit in Prompt Lab or reduce batch size.</div></div>` : ""}
+    <details class="log-section" data-model-attempts ${open ? "open" : ""}>
+    <summary>Batch requests · ${initial.length} first passes · ${attempts.length - initial.length} retries</summary>
     ${batches.map(batch => `<div class="log-entry">
       <strong>Batch ${escapeHtml(String(batch.batch_index))}</strong>
       ${batch.model_attempts.map(attempt => {
@@ -3742,9 +4036,48 @@ function renderBatchModelAttempts(snapshots, open) {
         else if (attempt.output_token_limit != null) notes.push(`${attempt.output_token_limit} max output tokens`);
         if (attempt.response_invalid) notes.push("Unusable reply");
         if (attempt.timed_out) notes.push("Timed out");
-        return `<div>${escapeHtml(notes.join(" · "))}</div>`;
+        if (attempt.elapsed_seconds != null) notes.push(`${attempt.elapsed_seconds}s`);
+        const hints = Object.entries(attempt.hints_sent || {}).map(([position, phrases]) => {
+          const evidence = Object.entries(phrases).map(([phrase, value]) =>
+            [phrase, value, attempt.forms_sent?.[position]?.[phrase]].filter(Boolean).join(" → "));
+          return `<div class="job-meta">${escapeHtml(`Line ${Number(position)+1} · ${evidence.join(", ")} · Returned ${attempt.hinted_output?.[position] || "(missing)"}`)}</div>`;
+        });
+        return `<div>${escapeHtml(notes.join(" · "))}</div>${hints.join("")}`;
       }).join("")}
     </div>`).join("")}
+  </details>`;
+}
+
+// Inspect the assembled output, including lines that passed separate retry requests.
+function outputChecks(job, currentText) {
+  const findings = new Map();
+  if (job.status !== "completed" || job.job_kind === "review") return findings;
+  function add(reason, position) {
+    if (!findings.has(reason)) findings.set(reason, []);
+    findings.get(reason).push(position);
+  }
+  const clean = text => text.replace(/<[^>]*>|\{(?:\\+|v)?an[1-9]\}/gi, "").trim();
+  const key = text => clean(text).toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  let previous;
+  for (const {position, text} of job.original_lines || []) {
+    const target = currentText.get(position) || "";
+    const sourceKey = key(text), targetKey = key(target);
+    if (clean(text) && !clean(target)) add("No visible subtitle text", position);
+    const alignment = text.match(/^\{\\an[1-9]\}/i)?.[0];
+    if (alignment && !target.startsWith(alignment)) add("Changed screen position tag", position);
+    if (targetKey.length >= 16 && previous?.targetKey === targetKey && previous.sourceKey !== sourceKey)
+      add("Repeated translation of different adjacent lines", position);
+    if (sourceKey && clean(text) === clean(target)) add("Unchanged text including names and foreign dialogue", position);
+    previous = { targetKey, sourceKey };
+  }
+  return findings;
+}
+
+function renderOutputChecks(job, findings) {
+  if (!findings.size) return "";
+  return `<details class="log-section"><summary>Output checks · possible issues outside validation</summary>
+    ${Array.from(findings, ([label, positions]) => `<p>${label} (${positions.length}) ·
+      ${positions.map(i => `<a class="log-cue-link" href="${escapeHtml(reviewWorkspaceUrl(job.id, null, i+1))}">${i+1}</a>`).join(", ")}</p>`).join("")}
   </details>`;
 }
 
@@ -3760,9 +4093,15 @@ function renderLogDialog(job, options = {}) {
   const wasNearTop = previousScrollTop <= 24;
   const title = job.display_title || job.title || job.display_filename || job.filename || "Job";
   const logs = Array.isArray(job.logs) ? job.logs : [];
-  const issues = Array.isArray(job.validation_issues) ? job.validation_issues : [];
+  const issues = [...(job.validation_issues || [])].sort((a, b) => {
+    const rank = { error: 0, suspect: 1 };
+    return (rank[a.status] ?? 2) - (rank[b.status] ?? 2);
+  });
+  const currentText = new Map((job.translated_lines || []).map(line => [line.position, line.text]));
+  const checks = outputChecks(job, currentText);
   const referenceTracks = Array.isArray(job.reference_tracks) ? job.reference_tracks : [];
   const visualObservations = Array.isArray(job.visual_observations) ? job.visual_observations : [];
+  const questions = visualQuestions(job);
   const visionStats = job.vision_stats || {};
   const adaptiveVisionEnabled = Boolean(job?.settings?.adaptive_vision);
   const sceneVisionEnabled = Boolean(job?.settings?.visual_scene_context);
@@ -3773,7 +4112,7 @@ function renderLogDialog(job, options = {}) {
   const translatedCount = Number(Array.isArray(job.translated_lines) ? job.translated_lines.length : 0);
   const timeoutInfo = currentRequestTimeoutInfo(job);
   const savedTab = logDialogTabs.get(job.id);
-  const availableTabs = { references: referenceTracks.length, vision: visionEnabled, issues: issues.length };
+  const availableTabs = { references: referenceTracks.length, vision: visionEnabled, issues: issues.length || checks.size };
   const activeTab = availableTabs[savedTab] ? savedTab : "events";
   const eventFilter = logEventFilters.get(job.id) || {};
   logDialogJob.textContent = title;
@@ -3781,7 +4120,7 @@ function renderLogDialog(job, options = {}) {
   updateLogTabs({
     events: logs.length,
     references: referenceTracks.length,
-    vision: visualObservations.length + (job.visual_scene_contexts || []).length,
+    vision: Math.max(questions.length, visualObservations.length) + (job.visual_scene_contexts || []).length,
     issues: issues.length,
   }, availableTabs, activeTab);
   logDialogBody.innerHTML = `
@@ -3856,6 +4195,7 @@ function renderLogDialog(job, options = {}) {
           <span class="job-fact" title="Subtitle lines changed after the model inspected the requested screenshots.">Revised ${escapeHtml(String(visionStats.lines_revised || 0))}</span>
           <span class="job-fact">Failed ${escapeHtml(String(visionStats.clarification_failures || 0))}</span>
         </div>
+        ${renderQuestionHistory(questions)}
         ${renderVisionTimeline(job, false, "log")}
         ${(job.visual_scene_contexts || []).length ? `
           <div class="issue-list">
@@ -3871,7 +4211,7 @@ function renderLogDialog(job, options = {}) {
             `).join("")}
           </div>
         ` : ""}
-        ${visualObservations.length ? `
+        ${questions.length ? "" : visualObservations.length ? `
           <div class="issue-list">
             ${[...visualObservations].reverse().map(observation => `
               <article class="issue-entry">
@@ -3888,6 +4228,7 @@ function renderLogDialog(job, options = {}) {
       ` : `<p class="job-meta">Adaptive vision is disabled for this job.</p>`}
     </section>
     <section role="tabpanel" id="log-panel-issues" aria-labelledby="log-tab-issues" class="log-tab-panel ${activeTab === "issues" ? "active" : ""}" data-log-panel="issues" ${activeTab === "issues" ? "" : "hidden"}>
+      ${renderOutputChecks(job, checks)}
       ${issues.length ? `
         <div class="mini-eyebrow">Subtitle findings</div>
         <div class="issue-list">
@@ -3899,7 +4240,10 @@ function renderLogDialog(job, options = {}) {
                 ${hasBatchIndex(issue.batch_index) ? `<span class="log-time">Batch ${escapeHtml(String(issue.batch_index))}</span>` : ""}
               </div>
               <div class="issue-copy"><strong>Source:</strong> ${escapeHtml(issue.source_text || "")}</div>
-              <div class="issue-copy"><strong>Current:</strong> ${escapeHtml(issue.translated_text || "")}</div>
+              <div class="issue-copy"><strong>Current:</strong> ${escapeHtml(currentText.get(issue.position) ?? issue.translated_text ?? "")}</div>
+              ${issue.status === "error" && issue.translated_text && currentText.has(issue.position) && issue.translated_text !== currentText.get(issue.position)
+                ? `<div class="issue-copy"><strong>Rejected candidate</strong> · ${escapeHtml(issue.translated_text)}</div>` : ""}
+              ${issue.reason_codes?.includes("formatting_mismatch") ? `<div class="issue-copy">Check line breaks and formatting tags.</div>` : ""}
               ${(issue.notes || []).length ? `<div class="issue-notes">${(issue.notes || []).map(note => `<div>${escapeHtml(note)}</div>`).join("")}</div>` : ""}
             </article>
           `).join("")}
@@ -3963,8 +4307,11 @@ function deriveBatchInfo(job, batchIndex) {
   if (!batchSize || !lines.length || !Number.isFinite(Number(batchIndex)) || Number(batchIndex) <= 0) {
     return null;
   }
-  const start = (Number(batchIndex) - 1) * batchSize;
-  const slice = lines.slice(start, start + batchSize);
+  const ends = job?.batch_ends;
+  const start = ends?.length ? (ends[batchIndex - 2] ?? 0) : (batchIndex - 1) * batchSize;
+  const end = ends?.length ? ends[batchIndex - 1] : start + batchSize;
+  if (end == null) return null;
+  const slice = lines.slice(start, end);
   if (!slice.length) return null;
   return {
     batch_index: Number(batchIndex),
@@ -4521,15 +4868,27 @@ async function createJob(event) {
     && visualSceneContextInput?.checked
   ) ? reusableVisualContextSource.jobId : "";
   const visionEnabled = Boolean(
-    adaptiveVisionInput?.checked || visualSceneContextInput?.checked
+    adaptiveVisionInput?.checked || visualSceneContextInput?.checked || speakersEnabled()
   );
   if (visionEnabled && !videoFile && !localVideoPath && !reusableVideoJobId) {
-    const detail = "Choose a source video or turn off the visual features.";
+    const detail = "Choose a source video or turn off speaker and visual features.";
     setFormReloadStatus("Video required", detail, "warn");
     const videoCard = form.querySelector(".video-source-card");
     if (videoCard) videoCard.open = true;
     localVideoPathInput?.focus();
     return;
+  }
+  if (speakersEnabled()) {
+    if (trackScan || trackTimer !== null) {
+      showConsoleToast("Wait for the audio track scan to finish.");
+      return;
+    }
+    if (audioTrack.options.length > 1 && !automaticTrack && audioTrack.value === "-1") {
+      trackLink.click();
+      showConsoleToast("Choose an audio track for speaker analysis.");
+      return;
+    }
+    data.append("speaker_audio_stream", audioTrack.value || "-1");
   }
   const submitButton = form.querySelector('button[type="submit"]');
   const originalSubmitMarkup = submitButton?.innerHTML || "";
@@ -4766,6 +5125,10 @@ function applyReloadSettings(payload) {
     if (!element.id || element.type === "file" || element.tagName === "BUTTON" || element.dataset.transient === "true") continue;
     if (!(element.id in values)) continue;
     const value = values[element.id];
+    if (element === voiceDevice) {
+      restoreVoiceDevice(value);
+      continue;
+    }
     if (element.type === "checkbox") {
       element.checked = Boolean(value);
     } else {
@@ -4845,6 +5208,7 @@ async function reloadJobIntoForm(jobId) {
     reusableVideoSource = {
       jobId: payload.job_id,
       filename: payload.video_file.filename || "Stored source video",
+      stream: payload.settings?.speaker_audio_stream ?? -1,
     };
   }
   if (payload?.visual_context_available && Number(payload.visual_context_count) > 0) {
@@ -6081,6 +6445,21 @@ adaptiveVisionInput?.addEventListener("change", () => {
   saveSettings();
   updateVisionControls();
 });
+speakerMode?.addEventListener("change", () => {
+  saveSettings();
+  updateVisionControls();
+});
+document.getElementById("thinking_mode")?.addEventListener("change", saveSettings);
+document.getElementById("reuse_speaker_analysis")?.addEventListener("change", saveSettings);
+voiceDevice?.addEventListener("change", saveSettings);
+scanAudio?.addEventListener("click", () => readAudioTracks(audioTrack.value));
+audioTrack?.addEventListener("change", updateTrackSummary);
+trackLink?.addEventListener("click", () => {
+  const card = form.querySelector(".video-source-card");
+  card.open = true;
+  card.scrollIntoView({ block: "center" });
+  (trackSource && !audioTrack.disabled ? audioTrack : localVideoPathInput)?.focus({ preventScroll: true });
+});
 visualSceneContextInput?.addEventListener("change", () => {
   saveSettings();
   updateVisionControls();
@@ -6158,6 +6537,7 @@ document.addEventListener("toggle", (event) => {
 async function initializeApp() {
   organizeConsoleWorkflowLayout();
   loadSettings();
+  void loadVoiceDevices();
   restoreConsoleUiState();
   runtimeDefaultsReady = fetchRuntimeDefaults().then(() => applyRuntimeDefaults());
   renderModelHistory();

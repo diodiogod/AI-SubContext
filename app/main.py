@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
+from app import voice
 from app.config import DEFAULT_MAX_COMPLETION_TOKENS, TranslationSettings
 from app.job_manager import (
     DuplicateActiveJobError,
@@ -189,8 +190,22 @@ def _job_srt_download(job: TranslationJob) -> Literal["full", "partial"] | None:
     return "partial" if any(line.text.strip() for line in job.translated_lines) else None
 
 
+def _speaker_summary(job: TranslationJob) -> dict:
+    state = job.speaker_analysis
+    if not state:
+        return {}
+    return {"speaker_summary": dict(stage=state.stage, stream=state.stream, audio_label=state.audio_label,
+                                    audio_progress=state.audio_progress, reused=state.reused, device=state.device,
+                                    context_activity=job.context_activity,
+                                    cast_complete=state.cast_complete, forms_complete=state.forms_complete,
+                                    timings=state.timings,
+                                    voices=len(state.examples),
+                                    cues=len(state.hints), forms=len(state.forms), seconds=round(state.seconds, 1))}
+
+
 def _job_payload(job: TranslationJob) -> dict:
-    payload = job.model_dump(mode="json", exclude={"video_path", "visual_frames"}) | _job_display_labels(job)
+    payload = job.model_dump(mode="json", exclude={"video_path", "visual_frames", "speaker_analysis"}) | _job_display_labels(job)
+    payload.update(_speaker_summary(job))
     payload["srt_download"] = _job_srt_download(job)
     payload["visual_frames"] = [frame.model_dump(mode="json") for frame in job.visual_frames[-240:]]
     return payload
@@ -202,6 +217,10 @@ _SUMMARY_SETTING_FIELDS = {
     "source_language",
     "target_language",
     "batch_size",
+    "intelligent_batching",
+    "speaker_mode",
+    "speaker_audio_stream",
+    "thinking_mode",
     "temperature",
     "structured_context",
     "visual_scene_context",
@@ -247,6 +266,7 @@ _REVIEW_JOB_FIELDS = {
     "source_filename",
     "title",
     "job_kind",
+    "batch_ends",
     "original_lines",
     "translated_lines",
     "reference_tracks",
@@ -267,6 +287,7 @@ _REVIEW_JOB_FIELDS = {
 def _job_summary_payload(job: TranslationJob) -> dict:
     """Return only the live console card and visual-timeline data for a job."""
     payload = job.model_dump(mode="json", include=_SUMMARY_JOB_FIELDS)
+    payload.update(_speaker_summary(job))
     payload["settings"] = job.settings.model_dump(
         mode="json",
         include=_SUMMARY_SETTING_FIELDS,
@@ -398,9 +419,7 @@ def _batch_context_payload(job: TranslationJob, batch_index: int) -> dict | None
             "session_context": session_context,
         }
 
-    batch_size = max(1, int(job.settings.batch_size or 1))
-    start = (batch_index - 1) * batch_size
-    batch_lines = job.original_lines[start:start + batch_size]
+    batch_lines = job.batch_lines(batch_index)
     if batch_index < 1 or not batch_lines:
         return None
     return {
@@ -735,6 +754,54 @@ def _reuse_job_video(job_id: str) -> tuple[str, str, bool]:
     return str(destination), source_job.video_filename, True
 
 
+@app.get("/api/voice-devices")
+async def voice_devices():
+    from app.voice_cuda import devices
+    return await asyncio.to_thread(devices)
+
+
+@app.post("/api/video/audio-tracks")
+async def list_audio_tracks(
+    request: Request,
+    local_video_path: str = Form(default=""),
+    reuse_video_job_id: str = Form(default=""),
+    video_file: UploadFile | None = File(default=None),
+) -> dict:
+    _require_local_app_origin(request)
+    temporary = None
+    if local_video_path.strip():
+        path = _resolve_local_video_path(local_video_path)
+    elif reuse_video_job_id:
+        source = job_manager.get_job(reuse_video_job_id)
+        if not source or not source.video_path:
+            raise HTTPException(status_code=400, detail="The saved video is unavailable")
+        path = _resolve_local_video_path(source.video_path)
+    elif video_file and video_file.filename:
+        temporary = await _save_video_upload(video_file)
+        path = Path(temporary)
+    else:
+        raise HTTPException(status_code=400, detail="Select a source video first")
+    try:
+        tracks = await asyncio.to_thread(voice.audio_tracks, str(path))
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Could not read the audio tracks. Check FFprobe and the video.") from exc
+    finally:
+        if temporary:
+            Path(temporary).unlink(missing_ok=True)
+    try:
+        automatic = voice.choose_stream(tracks)["index"]
+    except ValueError:
+        automatic = None
+    return {"automatic": automatic, "tracks": [
+        dict(index=t["index"], language=t.get("tags", {}).get("language", "und"),
+             title=t.get("tags", {}).get("title", ""), codec=t.get("codec_name", ""),
+             layout=t.get("channel_layout", ""), channels=t.get("channels", 0),
+             default=bool(t.get("disposition", {}).get("default")),
+             commentary=bool(t.get("disposition", {}).get("comment")))
+        for t in tracks
+    ]}
+
+
 @app.post("/api/jobs", response_model=CreateJobResponse)
 async def create_job(
     file: UploadFile = File(...),
@@ -752,6 +819,12 @@ async def create_job(
     target_language: str = Form(...),
     target_language_tips: str = Form(default=""),
     batch_size: int = Form(default=10),
+    intelligent_batching: bool = Form(default=False),
+    speaker_mode: str = Form(default="off"),
+    speaker_audio_stream: int = Form(default=-1),
+    speaker_device: str = Form(default="cpu"),
+    reuse_speaker_analysis: bool = Form(default=True),
+    thinking_mode: str = Form(default="on"),
     temperature: float = Form(default=0.2),
     structured_context: bool = Form(default=True),
     visual_scene_context: bool = Form(default=False),
@@ -785,6 +858,12 @@ async def create_job(
             target_language_tips=target_language_tips,
             title=title or file.filename.rsplit(".", 1)[0],
             batch_size=batch_size,
+            intelligent_batching=intelligent_batching,
+            speaker_mode=speaker_mode,
+            speaker_audio_stream=speaker_audio_stream,
+            speaker_device=speaker_device,
+            reuse_speaker_analysis=reuse_speaker_analysis,
+            thinking_mode=thinking_mode,
             temperature=temperature,
             structured_context=structured_context,
             visual_scene_context=visual_scene_context,
@@ -808,12 +887,20 @@ async def create_job(
     except ValidationError as exc:
         raise HTTPException(status_code=400, detail=exc.errors()) from exc
 
-    vision_enabled = adaptive_vision or visual_scene_context
+    speaker_enabled = settings.speaker_mode != "off"
+    vision_enabled = adaptive_vision or visual_scene_context or speaker_enabled
     has_video_upload = bool(video_file and video_file.filename)
     has_local_video = bool(local_video_path.strip())
     has_reusable_video = bool(reuse_video_job_id.strip())
     if vision_enabled and not (has_video_upload or has_local_video or has_reusable_video):
-        raise HTTPException(status_code=400, detail="Visual features require a video file")
+        raise HTTPException(status_code=400, detail="Speaker analysis needs a video file" if speaker_enabled
+                            else "Visual features require a video file")
+    if speaker_enabled:
+        if source_language.strip().lower().split("-")[0] not in {"en", "english", "eng"}:
+            raise HTTPException(status_code=400, detail="Speaker hints currently require English source subtitles.")
+        problem = voice.setup_error()
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
 
     reference_sources = await _read_reference_sources(reference_files, reference_languages)
     video_path = ""
@@ -830,6 +917,13 @@ async def create_job(
     elif vision_enabled and has_reusable_video:
         video_path, video_filename, video_managed = _reuse_job_video(reuse_video_job_id.strip())
     try:
+        if speaker_enabled:
+            try:
+                await asyncio.to_thread(voice.probe_stream, video_path, speaker_audio_stream)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise HTTPException(status_code=400, detail="Cannot read audio tracks from the selected video.") from exc
         job = job_manager.create_job(
             filename=file.filename,
             title=title,
@@ -876,6 +970,7 @@ async def create_review_job(
     target_language: str = Form(...),
     target_language_tips: str = Form(default=""),
     batch_size: int = Form(default=10),
+    intelligent_batching: bool = Form(default=False),
     temperature: float = Form(default=0.2),
     structured_context: bool = Form(default=True),
     initial_card_strategy: str = Form(default="auto"),
@@ -904,6 +999,7 @@ async def create_review_job(
             target_language_tips=target_language_tips,
             title=title or translated_file.filename.rsplit(".", 1)[0],
             batch_size=batch_size,
+            intelligent_batching=intelligent_batching,
             temperature=temperature,
             structured_context=structured_context,
             initial_card_strategy=initial_card_strategy,

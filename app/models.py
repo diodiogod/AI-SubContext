@@ -112,6 +112,14 @@ class VisualFrameLineDetail(BaseModel):
     revised: bool = False
 
 
+class VisualQuestion(VisualFrameLineDetail):
+    batch_index: int
+    status: str = "pending"
+    reason: str = ""
+    frame_count: int = 0
+    elapsed_seconds: float | None = None
+
+
 class VisualFrameRecord(BaseModel):
     id: str
     batch_index: int
@@ -160,6 +168,10 @@ class QueuedLineRetranslation(BaseModel):
 
 
 class BatchModelAttempt(BaseModel):
+    elapsed_seconds: float | None = None
+    hints_sent: dict[int, dict[str, str]] = Field(default_factory=dict)
+    forms_sent: dict[int, dict[str, str]] = Field(default_factory=dict)
+    hinted_output: dict[int, str] = Field(default_factory=dict)
     stage: Literal["initial", "retry", "isolated"]
     requested_cues: int
     missing_cues: int | None = None
@@ -219,6 +231,28 @@ class StoredReferenceUpload(BaseModel):
     content: str = ""
 
 
+class SpeakerAnalysis(BaseModel):
+    """Job-local checkpoints. No audio, embeddings or images are stored."""
+    stage: Literal["audio", "cast", "forms", "ready", "skipped"] = "audio"
+    stream: int | None = None
+    audio_label: str = ""
+    device: str = ""
+    audio_progress: str = ""
+    audio_key: str = ""
+    reused: str = ""
+    timings: dict[str, float] = Field(default_factory=dict)
+    cast_complete: bool = False
+    cast_failed: bool = False
+    forms_complete: bool = False
+    speakers: list[str | None] = Field(default_factory=list)
+    examples: dict[str, list[int]] = Field(default_factory=dict)
+    agreement: dict[str, str] = Field(default_factory=dict)
+    hints: dict[int, dict[str, str]] = Field(default_factory=dict)
+    forms: dict[int, dict[str, str]] = Field(default_factory=dict)
+    pending_pairs: dict[int, dict[str, str]] = Field(default_factory=dict)
+    seconds: float = 0
+
+
 class TranslationJob(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid4()))
     filename: str
@@ -237,10 +271,14 @@ class TranslationJob(BaseModel):
     video_managed: bool = True
     session_context: SessionContext | None = None
     session_context_history: list[dict[str, Any]] = Field(default_factory=list)
+    batch_ends: list[int] = Field(default_factory=list)
+    speaker_analysis: SpeakerAnalysis | None = None
+    context_activity: str = Field(default="", exclude=True)
     batch_context_snapshots: list[BatchContextSnapshot] = Field(default_factory=list)
     validation_stats: JobValidationStats = Field(default_factory=JobValidationStats)
     vision_stats: JobVisionStats = Field(default_factory=JobVisionStats)
     visual_observations: list[VisualObservation] = Field(default_factory=list)
+    visual_questions: list[VisualQuestion] = Field(default_factory=list)
     visual_frames: list[VisualFrameRecord] = Field(default_factory=list)
     visual_scene_contexts: list[VisualSceneContext] = Field(default_factory=list)
     validation_issues: list[SubtitleValidationIssue] = Field(default_factory=list)
@@ -265,6 +303,23 @@ class TranslationJob(BaseModel):
     stop_requested: bool = False
     translated_srt: str | None = None
     task_name: str | None = None
+
+    def batches(self) -> list[list[SubtitleLine]]:
+        size = self.settings.batch_size
+        count = len(self.batch_ends) or (len(self.original_lines) + size - 1) // size
+        return [self.batch_lines(i + 1) for i in range(count)]
+
+    def batch_lines(self, index: int) -> list[SubtitleLine]:
+        """Look up a one-based batch using the original job's persisted plan."""
+        if index < 1:
+            return []
+        if self.batch_ends:
+            if index > len(self.batch_ends):
+                return []
+            start = self.batch_ends[index - 2] if index > 1 else 0
+            return self.original_lines[start:self.batch_ends[index - 1]]
+        size = self.settings.batch_size
+        return self.original_lines[(index - 1) * size:index * size]
 
 
 class UpdateTranslatedLineRequest(BaseModel):

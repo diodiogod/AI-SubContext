@@ -34,6 +34,46 @@ class SubtitleUploadTests(unittest.TestCase):
             "structured_context": "false",
         }
 
+    def test_track_picker_lists_languages_and_discards_scan_copy(self):
+        streams = [
+            {"index": 1, "tags": {"language": "rus", "title": "Dub"}, "disposition": {"default": 1}},
+            {"index": 4, "tags": {"language": "eng"}, "channels": 6, "channel_layout": "5.1"},
+        ]
+        with patch("app.voice.audio_tracks", return_value=streams):
+            response = self.client.post("/api/video/audio-tracks",
+                                        files={"video_file": ("sample.mkv", b"test")})
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(data["automatic"], 4)
+        self.assertEqual(data["tracks"][0]["title"], "Dub")
+        self.assertTrue(data["tracks"][0]["default"])
+        self.assertEqual(data["tracks"][1]["layout"], "5.1")
+        self.assertEqual(list(self.manager.video_dir.iterdir()), [])
+
+    def test_speaker_mode_validates_track_and_persists_override(self):
+        options = dict(self.settings, speaker_mode="hints", speaker_audio_stream="4", thinking_mode="on",
+                       speaker_device="GPU-11111111-2222-3333-4444-555555555555")
+        files = {"file": ("test.srt", VALID_SRT)}
+        response = self.client.post("/api/jobs", data=options, files=files)
+        self.assertEqual(response.status_code, 400)
+        files["video_file"] = ("test.mkv", b"test")
+        with patch("app.voice.setup_error", return_value=""), patch.object(self.manager, "_start_task"), \
+                patch("app.voice.audio_tracks", return_value=[{"index": 4, "tags": {"language": "eng"}}]):
+            invalid = self.client.post("/api/jobs", data=dict(options, speaker_audio_stream=3), files=files)
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual(list(self.manager.video_dir.iterdir()), [])
+            result = self.client.post("/api/jobs", data=options, files=files)
+            self.assertEqual(result.status_code, 200, result.text)
+            key = result.json()["job_id"]
+            job = self.manager.jobs[key]
+            self.assertEqual(job.settings.speaker_audio_stream, 4)
+            self.assertEqual(job.settings.speaker_device, options["speaker_device"])
+            self.assertEqual(job.settings.thinking_mode, "on")
+            self.assertTrue(Path(job.video_path).exists())
+            tracks = self.client.post("/api/video/audio-tracks", data={"reuse_video_job_id": key})
+            self.assertEqual(tracks.json()["automatic"], 4)
+            self.assertTrue(Path(job.video_path).exists())
+
     def test_prompt_lab_and_new_jobs_use_the_shipped_output_token_limit(self):
         defaults = self.client.get("/api/runtime/defaults")
         self.assertEqual(defaults.status_code, 200)

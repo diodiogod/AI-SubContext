@@ -5,8 +5,11 @@ from dataclasses import dataclass
 
 
 _INLINE_TAG_RE = re.compile(r"</?(?:font|b|i|u)\b[^>]*>", re.IGNORECASE)
+_ALIGNMENT = re.compile(r"^\{\\an[1-9]\}", re.I)
+_ALIGNMENT_ECHO = re.compile(r"\{(?:\\+|v)?an[1-9]\}", re.I)
 _PROTECTED_MARKER_RE = re.compile(r"\[\[SUBFMT_(\d+)\]\]")
 _PROTECTED_BREAK_RE = re.compile(r"\[\[SUBBR_(\d+)\]\]")
+_QUOTE_PARTS = re.compile(r'(<[^>\n]+>|\[\[SUB(?:FMT|BR)_\d+\]\]|")')
 _MARKER_ARTIFACT_RE = re.compile(
     r"\[*\s*(?:SUBF[A-Z]*|SUBBR)_\d+\s*\]*",
     re.IGNORECASE,
@@ -15,6 +18,28 @@ _FONT_OPEN_RE = re.compile(
     r"<font\b(?:\s+[a-z][\w-]*\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*>",
     re.IGNORECASE,
 )
+
+
+def normalize_dialogue_quotes(text: str) -> str:
+    """Use typographic double quotes in model inputs, leaving markup and measurements intact."""
+    if '"' not in text:
+        return text
+    parts = _QUOTE_PARTS.split(text)
+    previous = ""
+    in_quote = False
+    for index, part in enumerate(parts):
+        if part == '"':
+            following = parts[index + 1][:1]
+            if not in_quote and previous.isdigit() and (not following or following.isspace() or following in ".,;:!?"):
+                continue
+            opening = not in_quote and (not previous or previous.isspace() or previous in "([{—–-:")
+            parts[index] = "“" if opening else "”"
+            in_quote = opening
+        elif part.startswith("[[SUBBR_"):
+            previous = " "
+        elif index % 2 == 0 and part:
+            previous = part[-1]
+    return "".join(parts)
 
 
 @dataclass(frozen=True)
@@ -34,7 +59,8 @@ class ProtectedSubtitleText:
 
 def strip_subtitle_formatting(value: str) -> str:
     """Return visible subtitle text without supported inline SRT/HTML styling."""
-    text = _INLINE_TAG_RE.sub("", str(value or ""))
+    text = _ALIGNMENT.sub("", str(value or ""))
+    text = _INLINE_TAG_RE.sub("", text)
     text = _PROTECTED_MARKER_RE.sub("", text)
     return _PROTECTED_BREAK_RE.sub("\n", text)
 
@@ -48,7 +74,7 @@ def protect_subtitle_formatting(value: str) -> ProtectedSubtitleText:
         tags.append(match.group(0))
         return marker
 
-    model_text = _INLINE_TAG_RE.sub(replace, str(value or ""))
+    model_text = _INLINE_TAG_RE.sub(replace, _ALIGNMENT.sub("", str(value or "")))
     line_break_count = 0
 
     def replace_line_break(_match: re.Match[str]) -> str:
@@ -85,6 +111,13 @@ def restore_subtitle_formatting(source_text: str, translated_text: str) -> str:
     on marker failure so validation can force a retry instead of assigning the
     wrong speaker color.
     """
+    alignment = _ALIGNMENT.match(source_text)
+    if alignment:
+        # Keep the backslash out of generated JSON. A tag alone is missing dialogue.
+        body = restore_subtitle_formatting(
+            source_text[alignment.end():], _ALIGNMENT_ECHO.sub("", translated_text or "")
+        )
+        return alignment[0] + body if strip_subtitle_formatting(body).strip() else ""
     protected = protect_subtitle_formatting(source_text)
     translated = str(translated_text or "")
     raw_markers = tuple(match.group(0) for match in _PROTECTED_MARKER_RE.finditer(translated))
@@ -113,9 +146,29 @@ def restore_subtitle_formatting(source_text: str, translated_text: str) -> str:
     return visible
 
 
+def restore_recovery_layout(source: str, candidate: str) -> str:
+    """Recreate explicit dialogue breaks only when the turn boundaries are unambiguous."""
+    if not candidate.strip():
+        return ""
+    parts = source.splitlines()
+    if len(parts) > 1 and "\n" not in candidate and all(
+        re.match(r"^\s*[-–—]", strip_subtitle_formatting(line)) for line in parts
+    ):
+        turns = re.split(r"[ \t]+(?=(?:<(?:i|b|u|font)\b[^>]*>)*[-–—](?!\d))", candidate, flags=re.I)
+        if len(turns) == len(parts) and all(
+            re.match(r"^\s*[-–—]\s*\S", strip_subtitle_formatting(line)) for line in turns
+        ):
+            candidate = "\n".join(turns)
+    if subtitle_formatting_matches(source, candidate):
+        return candidate
+    return restore_subtitle_formatting(source, candidate)
+
+
 def subtitle_formatting_matches(source_text: str, translated_text: str) -> bool:
     """Check that translated styling is balanced and source-compatible."""
     if subtitle_has_internal_marker_artifact(translated_text):
+        return False
+    if _ALIGNMENT.findall(source_text or "") != _ALIGNMENT.findall(translated_text or ""):
         return False
     if str(source_text or "").count("\n") != str(translated_text or "").count("\n"):
         return False

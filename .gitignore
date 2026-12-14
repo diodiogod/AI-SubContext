@@ -34,3 +34,7 @@ Thumbs.db
 # Local comparison repos and scratch work
 ignored/
 .codex
+
+# Local Codex mistake evidence
+/.agents/oops/ledger.md
+/data/speaker_models/

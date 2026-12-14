@@ -1082,8 +1082,11 @@ function deriveBatchInfo(job, batchIndex) {
   const batchSize = Number(job?.settings?.batch_size || 0);
   const lines = Array.isArray(job?.original_lines) ? job.original_lines : [];
   if (!batchSize || batchIndex <= 0) return null;
-  const start = (batchIndex - 1) * batchSize;
-  const slice = lines.slice(start, start + batchSize);
+  const ends = job?.batch_ends;
+  const start = ends?.length ? (ends[batchIndex - 2] ?? 0) : (batchIndex - 1) * batchSize;
+  const end = ends?.length ? ends[batchIndex - 1] : start + batchSize;
+  if (end == null) return null;
+  const slice = lines.slice(start, end);
   if (!slice.length) return null;
   return {
     batch_index: Number(batchIndex),
@@ -1110,6 +1113,10 @@ function lineStatus(job, issue, position, translatedMap, activePositions, recove
 function lineBatchIndex(job, issue, position) {
   if (issue?.batch_index) return Number(issue.batch_index);
   const batchSize = Number(job?.settings?.batch_size || 1);
+  if (job?.batch_ends?.length) {
+    const index = job.batch_ends.findIndex(end => position < end);
+    if (index >= 0) return index + 1;
+  }
   return Math.floor(position / batchSize) + 1;
 }
 

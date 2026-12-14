@@ -142,6 +142,30 @@ body {
   margin-bottom: 1rem;
 }
 :where([hidden]) { display: none !important; }
+.speaker-options, .audio-track-panel {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--modern-line, #374753);
+  border-radius: 8px;
+}
+.speaker-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  gap: 16px;
+  align-items: center;
+}
+.speaker-options small, .audio-track-panel small {
+  display: block;
+  line-height: 1.5;
+  color: var(--modern-muted, #abc0c9);
+  overflow-wrap: anywhere;
+}
+.speaker-options button { margin-top: 8px; }
+.speaker-options .speaker-reuse { grid-column: 1 / -1; margin: 0; align-items: start; }
+.audio-track-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.audio-track-row select { min-width: 0; flex: 1 1 200px; }
 .panel-head h2 { margin: 0; font-size: 1.05rem; }
 .form-layout {
   display: grid;
@@ -1471,9 +1495,18 @@ button.danger {
   outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }
-.prompt-lab-summary {
-  margin-top: -0.1rem;
+.output-budget {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: .86rem;
 }
+.output-budget strong { margin-inline: 4px; font-variant-numeric: tabular-nums; }
+.output-budget small { color: var(--modern-muted, var(--muted)); font-size: .8rem; }
+.output-budget a { color: var(--modern-blue, var(--accent)); text-underline-offset: 3px; }
 .job-list {
   display: grid;
   gap: 0.85rem;
@@ -2379,6 +2412,18 @@ code {
 .log-entry.latest.error {
   border-color: rgba(255, 128, 112, 0.38);
 }
+.live-questions, .limit-warning {
+  order: 3;
+  display: grid;
+  gap: 5px;
+  padding: 14px 16px;
+  border-left: 3px solid var(--modern-blue, currentColor);
+  background: var(--modern-blue-soft, rgba(96,160,190,.1));
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.limit-warning { border-left-color: #ce8c35; }
+.question-history .issue-entry { display: grid; gap: 6px; overflow-wrap: anywhere; }
 .runtime-activity {
   display: flex;
   align-items: center;

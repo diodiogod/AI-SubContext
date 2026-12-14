@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import re
 import shutil
 from contextlib import suppress
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from app.models import SubtitleLine, VisualDoubt
+from app.subtitle_formatting import strip_subtitle_formatting
 from app.srt_utils import timestamp_to_milliseconds
 
 
@@ -114,13 +116,41 @@ def build_visual_scene_windows(
     return merged
 
 
+def asks_translation_policy(question: str) -> bool:
+    """A screenshot can identify the spelling of a name but cannot decide localization policy."""
+    return bool(re.search(
+        r"\b(?:how (?:should|would|can) .{0,100}\b(?:translate[d]?|locali[sz]ed?)"
+        r"|should (?:i|we) (?:translate|locali[sz]e)\b)", question, re.I
+    ))
+
+
+def visual_rejection_reason(doubt: VisualDoubt, source: str) -> str:
+    """Reject questions whose answers cannot distinguish the proposed wording."""
+    if asks_translation_policy(doubt.question):
+        return "Translation choice cannot be resolved from a frame"
+
+    def words(value):
+        return re.findall(r"\w+", strip_subtitle_formatting(value).casefold())
+
+    current, alternate = words(doubt.current_translation), words(doubt.alternative_translation)
+    if current and current == alternate:
+        return "Both alternatives have the same wording"
+    if (doubt.category in {"speaker_gender", "speaker_identity"}
+            and current and alternate and current[:-1] == alternate[:-1]
+            and re.search(r"\b(?:listener|addressee|talking to|speaking to|addressing)\b", doubt.question, re.I)
+            and re.search(r"\b(?:did|do|can|could) you (?:see|find|hear|notice|recognize|know|meet|catch) "
+                          r"(?:them|['’]em|him|her|it)[?.!]*$", " ".join(strip_subtitle_formatting(source).split()), re.I)):
+        return "The question identifies the listener, but the object refers to someone else"
+    return ""
+
+
 def validate_visual_doubts(
     doubts: list[VisualDoubt],
     batch_lines: list[SubtitleLine],
     max_doubts: int,
     translated_lines: list[SubtitleLine] | None = None,
 ) -> tuple[list[VisualDoubt], list[VisualDoubt]]:
-    valid_positions = {line.position for line in batch_lines}
+    sources = {line.position: line.text for line in batch_lines}
     translated_by_position = {
         line.position: " ".join(line.text.split()).strip().casefold()
         for line in (translated_lines or [])
@@ -135,7 +165,7 @@ def validate_visual_doubts(
         category = str(doubt.category or "").strip()
         hint = str(doubt.timestamp_hint or "middle").strip().lower()
         valid = (
-            doubt.position in valid_positions
+            doubt.position in sources
             and doubt.position not in seen_positions
             and category in ALLOWED_VISUAL_DOUBT_CATEGORIES
             and hint in ALLOWED_TIMESTAMP_HINTS
@@ -151,6 +181,7 @@ def validate_visual_doubts(
             != doubt.alternative_translation.strip().casefold()
             and 12 <= len(doubt.translation_impact.strip()) <= 220
             and not any(phrase in lowered_question for phrase in VAGUE_VISUAL_QUESTIONS)
+            and not visual_rejection_reason(doubt, sources[doubt.position])
         )
         if not valid or len(approved) >= max_doubts:
             rejected.append(doubt)

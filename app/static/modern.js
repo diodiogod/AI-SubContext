@@ -454,7 +454,7 @@
       return;
     }
     const settings = job.settings || {};
-    const signature = JSON.stringify([job.id, settings]);
+    const signature = JSON.stringify([job.id, settings, job.speaker_summary]);
     if (signature === jobSettingsSignature) return;
     const keepAdvancedOpen = jobSettingsPanel.dataset.jobId === job.id
       && jobSettingsPanel.querySelector(".modern-settings-advanced")?.open;
@@ -465,6 +465,19 @@
       ["Model", settings.model || "Not recorded"],
       ["Endpoint", settings.base_url || "Not recorded"],
       ["Batch size", settings.batch_size ?? "Default"],
+      ["Batching", settings.intelligent_batching ? "Intelligent" : "Fixed"],
+      ["Speaker context", { hints: "Automatic hints", forms: "Hints + word forms" }[settings.speaker_mode] || "Off"],
+      ...(settings.speaker_mode && settings.speaker_mode !== "off" ? [
+        ["Audio", job.speaker_summary?.audio_label ||
+          (settings.speaker_audio_stream >= 0 ? `Stream #${settings.speaker_audio_stream}`
+          : job.speaker_summary?.stream != null ? `Auto · stream #${job.speaker_summary.stream}` : "Auto · English")],
+        ...(job.speaker_summary ? [["Speaker analysis", `${job.speaker_summary.voices} groups · ${job.speaker_summary.cues} hinted cues · ${job.speaker_summary.forms} with forms · ${job.speaker_summary.seconds}s`]] : []),
+        ...(job.speaker_summary?.reused ? [["Reused", job.speaker_summary.reused]] : []),
+        ...(job.speaker_summary?.device ? [["Voice analysis device", job.speaker_summary.device]] : []),
+        ...(job.speaker_summary?.timings?.audio != null ? [["Audio processing",
+          `${job.speaker_summary.timings.decode}s reading audio · ${job.speaker_summary.timings.embedding}s identifying voices · ${job.speaker_summary.timings.clustering}s grouping`]] : []),
+      ] : []),
+      ["Thinking", { on: "On", off: "Off" }[settings.thinking_mode] || "Server default"],
       ["Structured context", settings.structured_context === false ? "Off" : "On"],
       ["Visual scene context", settings.visual_scene_context ? "On" : "Off"],
       ["Visual doubt resolution", settings.adaptive_vision ? "On" : "Off"],
@@ -785,6 +798,7 @@
     const pending = ["queued", "processing", "paused"].includes(status);
     const review = job.job_kind === "review";
     const contextDisabled = job.settings?.structured_context === false;
+    const preparation = preparationActivity(job);
     const title = review ? "Subtitle review" : contextDisabled ? "Translation without a context card"
       : pending ? "Waiting for the first context update" : "No context card was saved";
     const detail = review ? job.message || "Open Subtitles to inspect the validation results."
@@ -792,11 +806,17 @@
       : pending ? "The live context card will appear when the model provides its first update."
       : "The subtitle workspace and saved job settings are still available.";
     return `<section class="panel modern-context-pending" data-overview-job-id="${escapeHtml(job.id)}">
-      <div><span class="modern-kicker">${escapeHtml(status)}</span><h2>${title}</h2></div>
+      ${preparation ? `<div class="modern-preparation">
+        <span class="modern-kicker">Preparing translation</span>
+        ${renderPreparation(job, preparation)}
+      </div>` : `<div><span class="modern-kicker">${escapeHtml(status)}</span><h2>${title}</h2></div>
       <p>${escapeHtml(detail)}</p>
+      `}
       ${job.error ? `<p class="modern-context-error">${escapeHtml(job.error)}</p>` : ""}
-      <div class="progress" role="progressbar" aria-label="${review ? "Review" : "Translation"} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${progress}% ${review ? "reviewed" : "translated"}"><div class="progress-bar" style="width:${progress}%"></div></div>
+      ${renderLiveQuestions(job)}
+      ${preparation ? "" : `<div class="progress" role="progressbar" aria-label="${review ? "Review" : "Translation"} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-valuetext="${progress}% ${review ? "reviewed" : "translated"}"><div class="progress-bar" style="width:${progress}%"></div></div>`}
       <div class="modern-context-pending-actions"><button type="button" class="ghost" data-modern-view="subtitles">Open subtitles</button>
+      ${!review ? `<button type="button" class="ghost" data-action="logs" data-id="${escapeHtml(job.id)}">Logs</button>` : ""}
       ${!review && !contextDisabled ? `<button type="button" class="ghost" data-action="edit" data-id="${escapeHtml(job.id)}">Edit context</button>` : ""}
       ${["paused", "failed"].includes(status) ? `<button type="button" class="ghost" data-action="resume" data-id="${escapeHtml(job.id)}">${review ? "Resume review" : "Resume"}</button>` : ""}
       ${status === "processing" ? `<button type="button" class="ghost" data-action="pause" data-id="${escapeHtml(job.id)}">Pause</button>` : ""}
@@ -832,6 +852,7 @@
       setWorkspaceForJob(job.id);
       const hasContext = job.session_context && typeof window.renderContext === "function";
       overviewPanel.innerHTML = hasContext ? window.renderContext(job) : renderContextFallback(job);
+      window.updatePreparationTimers?.();
       overviewPanel.classList.remove("hidden");
       if (hasContext) {
         enhanceOverview();
@@ -917,7 +938,9 @@
         const meta = document.createElement("span");
         const translated = Number(job.translated_count ?? job.translated_line_count ?? job.translated_lines?.length ?? 0);
         const source = Number(job.source_count ?? job.source_line_count ?? job.original_lines?.length ?? 0);
-        meta.textContent = `${window.isJobPinned?.(job.id) ? "★ Pinned · " : ""}${translated}/${source} · ${job.status || "saved"}`;
+        const prep = preparationActivity(job);
+        const activity = prep ? [prep.short, prep.count].filter(Boolean).join(" · ") : `${translated}/${source} · ${job.status || "saved"}`;
+        meta.textContent = `${window.isJobPinned?.(job.id) ? "★ Pinned · " : ""}${activity}`;
         button.append(title, meta);
         target.append(button);
       }

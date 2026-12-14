@@ -10,8 +10,8 @@
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;700&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/static/app.css?v=20261125-dialogs-9" />
-    <link rel="stylesheet" href="/static/modern.css?v=20261125-dialogs-9" />
+    <link rel="stylesheet" href="/static/app.css?v=20261214-voice-gpu" />
+    <link rel="stylesheet" href="/static/modern.css?v=20261213-progress" />
   </head>
   <body class="console-page">
     <main class="shell console-shell">
@@ -66,10 +66,10 @@
               <button type="button" class="ghost small" id="clear-translated-subtitle" hidden>Remove translated file</button>
             </div>
             <details class="optional-source-card video-source-card">
-              <summary><span>Video context</span><small>Optional · enables visual scene understanding</small></summary>
+              <summary><span>Video context</span><small>Optional · scene guides and speaker analysis</small></summary>
               <div class="video-source-head">
                 <div>
-                  <div class="secondary-file-label">Source Video for Vision</div>
+                  <div class="secondary-file-label">Source video</div>
                   <div class="secondary-file-value">Use the original file directly. The app will not copy, move, or delete it.</div>
                 </div>
                 <span class="video-source-badge">No copy</span>
@@ -109,6 +109,16 @@
                 <span id="selected-video-file" class="secondary-file-value">Fallback for remote setups; this duplicates the video.</span>
               </label>
               <button type="button" class="ghost small" id="clear-uploaded-video" hidden>Remove uploaded video</button>
+              <div id="audio-track-panel" class="audio-track-panel" hidden>
+                <label for="speaker_audio_stream">Speaker analysis audio track</label>
+                <div class="audio-track-row">
+                  <select id="speaker_audio_stream" data-transient="true" aria-describedby="audio-track-status">
+                    <option value="-1">Auto · prefer English</option>
+                  </select>
+                  <button type="button" class="ghost small" id="scan-audio">Scan tracks</button>
+                </div>
+                <small id="audio-track-status" role="status"></small>
+              </div>
             </details>
             <details class="optional-source-card reference-tracks-card">
               <summary><span>Reference subtitle tracks</span><small>Optional · add another language as supporting context</small></summary>
@@ -267,7 +277,6 @@
           <div class="form-section controls-section">
             <div class="section-head">
               <div><div class="mini-eyebrow">Context strategy</div><h3>Choose how much context the model can use</h3></div>
-              <a class="ghost link-button panel-link-button" href="/prompt-lab">Prompt Lab</a>
             </div>
             <label
               class="checkbox checkbox-card structured-context-toggle"
@@ -303,6 +312,40 @@
                 </label>
               </div>
             </section>
+            <div class="speaker-options">
+              <label>
+                <span class="label-row">Speaker &amp; listener context · Experimental</span>
+                <select id="speaker_mode" aria-describedby="speaker-description">
+                  <option value="off">Off</option>
+                  <option value="hints">Automatic agreement hints</option>
+                  <option value="forms">Hints + generated word forms</option>
+                </select>
+              </label>
+              <div>
+                <small id="speaker-description">Match recurring voices with dialogue and frames. Requires English subtitles, a source video and a vision model.</small>
+                <button id="speaker-track-link" type="button" class="ghost small" hidden>Choose audio track</button>
+              </div>
+              <label id="speaker-device-option" hidden>
+                <span class="label-row">Voice analysis device</span>
+                <select id="speaker_device" aria-describedby="speaker-device-help">
+                  <option value="cpu">CPU (default)</option>
+                </select>
+                <small id="speaker-device-help">For fresh analysis only. Choose a spare GPU to leave the translation model its VRAM. Falls back to CPU.</small>
+              </label>
+              <label class="checkbox speaker-reuse" id="speaker-reuse-option" hidden>
+                <input type="checkbox" id="reuse_speaker_analysis" checked />
+                <span><strong>Reuse compatible speaker analysis</strong>
+                  <small>Use completed jobs with matching video, audio track and subtitle timing. Turn off to analyze again.</small>
+                </span>
+              </label>
+            </div>
+            <div class="output-budget">
+              <div role="status">
+                Max output tokens <strong id="output-budget-value">…</strong>
+                <small id="output-budget-notice"></small>
+              </div>
+              <a href="/prompt-lab">Edit in Prompt defaults</a>
+            </div>
             <details class="advanced-settings">
               <summary><span>Advanced runtime settings</span><small>Batching, randomness, initial context card, and visual sampling</small></summary>
               <div class="advanced-settings-body">
@@ -328,6 +371,22 @@
                 <input type="number" id="initial_card_max_chars" min="2000" max="200000" step="1000" value="24000" />
               </label>
                 </div>
+                <label>
+                  <span class="label-row">Model thinking · NInfer</span>
+                  <select id="thinking_mode">
+                    <option value="default">Server default</option>
+                    <option value="on" selected>On</option>
+                    <option value="off">Off</option>
+                  </select>
+                  <small>Use Server default for endpoints that do not support enable_thinking.</small>
+                </label>
+                <label class="checkbox checkbox-card">
+                  <input type="checkbox" id="intelligent_batching" />
+                  <span>
+                    <strong>Intelligent batching</strong>
+                    <small>Use punctuation, timing and available speaker turns to keep dialogue together. Batch Size stays the maximum. No extra model calls for batching.</small>
+                  </span>
+                </label>
                 <div id="initial-card-estimate" class="job-meta"></div>
             <div id="vision-controls" class="vision-controls" hidden>
               <div id="scene-vision-controls" class="vision-control-group" hidden>
@@ -385,9 +444,6 @@
                 </div>
               </div>
               <div id="vision-readiness" class="job-meta vision-readiness"></div>
-            </div>
-            <div class="job-meta prompt-lab-summary">
-              Prompt overrides, token limits, and timeouts live in <a href="/prompt-lab">Prompt Lab</a>.
             </div>
               </div>
             </details>
@@ -587,7 +643,7 @@
     <script src="/static/field_help.js?v=20261125-dialogs-9"></script>
     <script src="/static/dialog_controls.js?v=20261125-dialogs-9"></script>
     <script src="/static/context_sections.js?v=20261125-dialogs-9"></script>
-    <script src="/static/app.js?v=20261206-job-recovery"></script>
-    <script src="/static/modern.js?v=20261125-dialogs-9"></script>
+    <script src="/static/app.js?v=20261214-voice-gpu"></script>
+    <script src="/static/modern.js?v=20261214-voice-gpu"></script>
   </body>
 </html>

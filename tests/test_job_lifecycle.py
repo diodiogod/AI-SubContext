@@ -36,6 +36,37 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
     def create_job(self):
         return self.manager.create_job("sample.srt", "Sample", SOURCE_SRT, self.settings)
 
+    async def test_dialogue_plan_survives_pause_and_restart(self):
+        settings = self.settings.model_copy(update={"intelligent_batching": True, "batch_size": 10})
+        source = "".join(
+            f"{i}\n00:00:{i:02},000 --> 00:00:{i:02},850\nHello there.\n\n"
+            for i in range(1, 18)
+        )
+        received = []
+
+        async def translate(_settings, lines, _context, **kwargs):
+            received.append([line.position for line in lines])
+            if len(received) == 1:
+                self.manager.request_pause(job.id)
+            return lines, None, BatchProcessingStats()
+
+        with patch.object(self.manager.translator, "translate_batch", side_effect=translate):
+            job = self.manager.create_job("dialogue.srt", "Dialogue", source, settings)
+            await self.manager.tasks[job.id]
+        self.assertEqual(job.status, JobStatus.PAUSED)
+        self.assertEqual(job.batch_ends, [8, 17])
+        with patch.object(JobManager, "_default_state_file", return_value=self.state_file):
+            manager = JobManager()
+        restored = manager.get_job(job.id)
+        self.assertEqual(restored.batch_lines(2)[0].position, 8)
+        with patch.object(manager.translator, "translate_batch", side_effect=translate), \
+                patch("app.job_manager.dialogue_ends", side_effect=AssertionError("replanned")):
+            self.assertTrue(manager.resume(job.id))
+            await manager.tasks[job.id]
+        self.assertEqual(restored.status, JobStatus.COMPLETED)
+        self.assertEqual(received, [list(range(8)), list(range(8, 17))])
+        self.assertEqual(restored.batch_context_snapshots[1].start_position, 8)
+
     async def test_exhausted_response_recovery_persists_and_resumes_only_missing_cues(self):
         source = (SOURCE_SRT + "\n2\n00:00:03,000 --> 00:00:04,000\nTake this with you.\n"
                   "\n3\n00:00:05,000 --> 00:00:06,000\nRemove this cue.\n")

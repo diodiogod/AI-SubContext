@@ -5,6 +5,37 @@ All notable changes to AI SubContext are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-14
+
+### Added
+
+- Choose an optional NVIDIA GPU for voice analysis. CPU remains the default and takes over if the GPU worker fails.
+- Reuse compatible voice groups, roles and word forms from completed jobs.
+- Follow preparation progress and inspect visual questions, answers and translation decisions in job history.
+- See the output token limit in New Job and open Prompt defaults to change it.
+
+### Changed
+
+- Voice analysis can run alongside context preparation. Audio extraction reads ahead and skips long gaps between eligible cues.
+- New translations default to thinking on and respect saved preferences.
+- Job logs retain the full run and explain word-form selection, copied dialogue and JSON repairs.
+
+### Fixed
+
+- Recover missing dialogue breaks and positioning tags before rejecting translations.
+- Keep speaker agreement hints available during retries and corrections.
+- Handle quotations more reliably and retry incomplete replies or copied dialogue while allowing retained names and terms.
+- Skip visual questions with equivalent alternatives or an unrelated listener in common pronoun questions.
+
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- Experimental speaker and listener context for English subtitles uses video frames and recurring voices to guide grammatical agreement. Choose automatic hints or add generated word forms.
+- Choose the audio track used for speaker analysis. Automatic selection prefers English, and the track list shows language, title, codec and channel details when available.
+- Intelligent batching uses timing, punctuation and available speaker turns to keep dialogue together within your batch size. Review follows the planned batches.
+- Set NInfer thinking on or off for a translation, or keep the server default.
+
 ## [0.4.2] - 2026-12-07
 
 ### Added

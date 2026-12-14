@@ -8,6 +8,7 @@ import os
 import platform
 import re
 import shutil
+import time
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,9 +34,13 @@ from app.models import (
     VisualObservation,
     VisualSceneContext,
 )
+from app.speakers import DialogueEvidence
+from app.inflection import add_forms
 from app.srt_utils import chunk_lines
 from app.subtitle_formatting import (
+    normalize_dialogue_quotes,
     protect_subtitle_formatting,
+    restore_recovery_layout,
     restore_subtitle_formatting,
     strip_subtitle_formatting,
     subtitle_formatting_matches,
@@ -182,6 +187,9 @@ ADAPTIVE_VISION_TRANSLATION_INSTRUCTION = (
     "For every doubt, provide current_translation, one meaningfully different alternative_translation, and a concise "
     "translation_impact explaining why the visual answer selects between them. "
     "Do not flag ordinary vocabulary, grammar, general uncertainty, story curiosity, or prior-scene questions. "
+    "Ask what is visible. Preserve nickname spelling exactly. Never ask how to translate a name. "
+    "Ask about the person the changed word describes. A listener's gender cannot resolve a "
+    "third-person pronoun. Skip questions if the relevant person is offscreen or unknown. "
     "Do not flag a line when the uncertainty would leave the translation unchanged. "
     "Keep every provisional translation usable and do not put an unconfirmed visual assumption in state_update."
 )
@@ -512,6 +520,14 @@ _NON_NAME_TITLE_WORDS = {
     "hey",
     "morning",
     "night",
+    "no",
+    "what",
+    "police",
+    "or",
+    "just",
+    "yeah",
+    "wow",
+    "okay",
     "please",
     "run",
     "sorry",
@@ -589,7 +605,7 @@ def _extract_message_text(payload: dict[str, Any]) -> str:
     raise ValueError("Model returned empty content")
 
 
-def _extract_json_blob(text: str) -> dict[str, Any]:
+def _extract_json_blob(text: str, log_event=None) -> dict[str, Any]:
     text = text.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -603,6 +619,10 @@ def _extract_json_blob(text: str) -> dict[str, Any]:
     try:
         return json.loads(blob)
     except json.JSONDecodeError as exc:
+        if log_event:
+            log_event("warn", f"Attempting JSON repair at character {exc.pos} of {len(blob)} · {exc.msg}")
+            if os.getenv("SUBTITLE_LOG_INVALID_JSON") == "1":
+                log_event("warn", f"Invalid JSON excerpt · {blob[max(0, exc.pos-160):exc.pos+160]!r}")
         try:
             # A common prompt-only failure drops the `text` key and leaves two
             # adjacent quotes after `position`: `..., ""translated text"}`.
@@ -639,7 +659,7 @@ def _extract_json_blob(text: str) -> dict[str, Any]:
 
 
 def _translation_item_text(item: dict[str, Any], *, allow_unknown_key: bool = True) -> str:
-    for key in ("text", "translation", "translated_text", "translated", "value", ""):
+    for key in ("translated_text", "text", "translation", "translated", "value", ""):
         value = item.get(key)
         if isinstance(value, str) and value.strip():
             return value
@@ -1058,6 +1078,7 @@ def _translation_schema(
     *,
     include_state_update: bool = True,
     expected_positions: list[int] | None = None,
+    label_target: bool = False,
 ) -> dict[str, Any]:
     expected_positions = list(dict.fromkeys(expected_positions or []))
     position_schema: dict[str, Any] = {"type": "integer"}
@@ -1084,6 +1105,11 @@ def _translation_schema(
         },
         "required": ["translations"],
     }
+    if label_target:
+        # Distinguish the model's target dialogue from input lines[].text.
+        item = schema["properties"]["translations"]["items"]
+        item["properties"]["translated_text"] = item["properties"].pop("text")
+        item["required"] = ["position", "translated_text"]
     if include_state_update:
         schema["properties"]["state_update"] = _session_context_schema()
         schema["required"].append("state_update")
@@ -1098,6 +1124,7 @@ def _adaptive_translation_schema(
     schema = _translation_schema(
         include_state_update=include_state_update,
         expected_positions=expected_positions,
+        label_target=True,
     )
     schema["properties"]["visual_doubts"] = {
         "type": "array",
@@ -1385,8 +1412,58 @@ def _normalize_language_code(value: str | None) -> str:
     return _LANGUAGE_ALIASES.get(raw, raw.split("-", 1)[0])
 
 
+_QUOTE_STYLES = str.maketrans('“”«»„', '"""""')
+_SINGLE_QUOTED = re.compile(r"(?<!\w)['‘]((?:[^'‘’\n]|(?<=\w)['’](?=\w))+)['’](?!\w)")
+_QUOTED_SPAN = re.compile(r'"([^"]+)"')
+
+
 def _normalize_text(value: str) -> str:
-    return " ".join(strip_subtitle_formatting(str(value or "")).strip().split())
+    text = " ".join(strip_subtitle_formatting(str(value or "")).strip().split())
+    if any(ch in text for ch in '“”«»„'):
+        text = text.translate(_QUOTE_STYLES)
+    if "'" in text or "‘" in text:
+        text = _SINGLE_QUOTED.sub(r'"\1"', text)
+    return text
+
+
+def _quote_evidence(source: str, translated: str, context: SessionContext | None) -> tuple[str, str, bool]:
+    """Compare visible text separately from retained quoted terms. Inputs are normalized."""
+    if source.count('"') < 2:
+        return source, translated, False
+    kept = set()
+    if context:
+        kept.update(entry.term.strip().casefold() for entry in context.glossary if entry.keep)
+        for character in context.characters:
+            kept.update(name.strip().casefold() for name in [character.name, *character.aliases])
+
+    def key(value):
+        return " ".join(re.findall(r"[^\W_]+(?:'[^\W_]+)*", value.casefold().replace("’", "'")))
+
+    target = " " + key(translated) + " "
+    surrounding = _QUOTED_SPAN.sub(" ", source).strip()
+    outside = key(surrounding)
+    retained = set()
+    for match in _QUOTED_SPAN.finditer(source):
+        phrase = match[1].strip()
+        normalized = key(phrase)
+        if not normalized or f" {normalized} " not in target:
+            continue
+        known = phrase.strip(".,!?:;…").casefold() in kept
+        if (not known and len(normalized.split()) >= 3
+                and not _looks_like_unchanged_proper_name(phrase, phrase, context)):
+            return source, translated, True
+        if known or outside:
+            retained.add(normalized)
+
+    def remove_retained(text):
+        stripped = _QUOTED_SPAN.sub(lambda m: " " if key(m[1]) in retained else m[0], text)
+        return " ".join(stripped.split()).strip(" .,!?;:…") if retained else text
+
+    if (len(_word_tokens(surrounding)) >= 2 and outside == key(_QUOTED_SPAN.sub(" ", translated))
+            and _QUOTED_SPAN.search(translated) and key(source) != key(translated)
+            and not _looks_like_unchanged_proper_name(surrounding, surrounding, context)):
+        return source, translated, True
+    return remove_retained(source), remove_retained(translated), False
 
 
 def _word_tokens(value: str) -> list[str]:
@@ -1426,6 +1503,10 @@ def _looks_like_unchanged_proper_name(
             )
     if source.strip(" .?!,:;\"'").casefold() in known_names:
         return True
+    if re.search(r"\b(?:that|it|he|she|there|what|who|where|when|how)['’]s\b", source, re.I):
+        return False
+    if re.search(r"[!?]\s+\w|\.\s+[-–—]|\b\w{4,}\.\s+\w", source):
+        return False
 
     # Multiple title-cased words with no sentence punctuation are strongly name-like.
     if (
@@ -1475,6 +1556,22 @@ def _looks_like_language_neutral_vocalization(value: str) -> bool:
     )
 
 
+def _cut_off_at_quote(source: str, translated: str) -> bool:
+    """Catch copied prefixes and replies losing both a quote and terminal punctuation."""
+    parts = re.split(r'["“«]', source, maxsplit=1)
+    if len(parts) != 2 or not parts[1].strip():
+        return False
+    if len(_word_tokens(parts[0])) >= 2 and translated.casefold() == parts[0].strip().casefold():
+        return True
+    if source.count('"') != 2 or not translated:
+        return False
+    if translated.count('"') == 1:
+        return not re.search(r'\d"', translated)
+    return (bool(parts[0].strip()) and '"' not in translated
+            and source.rstrip('"').endswith((".", "!", "?", "…"))
+            and translated[-1].isalpha())
+
+
 def _line_looks_untranslated(
     source_text: str,
     translated_text: str,
@@ -1484,15 +1581,31 @@ def _line_looks_untranslated(
     translated = _normalize_text(translated_text)
     if not translated:
         return True
+    if _cut_off_at_quote(source, translated):
+        return True
+    if '"' in source:
+        source, translated, copied_speech = _quote_evidence(source, translated, session_context)
+        if copied_speech:
+            return True
+        if not source:
+            return False
+        if not translated:
+            return True
     if source != translated and _looks_like_unchanged_proper_name(
         source.strip("¡¿"), translated.strip("¡¿"), session_context,
     ):
         return False
-    if len(source) >= 8 and source.casefold() == translated.casefold():
+    if source.casefold() == translated.casefold():
         if _looks_like_unchanged_proper_name(source, translated, session_context) or (
             _looks_like_language_neutral_vocalization(source)
         ):
             return False
+        tokens = _name_tokens(source)
+        if len(source) < 8:
+            # Defer short dialogue with other ambiguous fragments. Spare isolated
+            # names, numbers and acronyms from individual retry requests.
+            return bool(tokens and (len(tokens) > 1 or tokens[0].islower()
+                                    or tokens[0].casefold() in _NON_NAME_TITLE_WORDS))
         return True
 
     source_tokens = set(_word_tokens(source))
@@ -1613,6 +1726,11 @@ def _line_has_strong_failure_signal(
 
     if not translated:
         return True
+    if _cut_off_at_quote(source, translated):
+        return True
+    if '"' in source and source.casefold() != translated.casefold():
+        if _quote_evidence(source, translated, session_context)[2]:
+            return True
     if validation and position is not None and position in {
         *validation.boundary_positions,
         *validation.sequence_drift_positions,
@@ -1750,9 +1868,14 @@ def _validate_translated_batch(
         | set(sequence_drift_positions)
         | set(formatting_positions)
     )
-    translated_batch_text = " ".join(
-        translated.text for translated in translated_lines if _alpha_character_count(translated.text) >= 4
-    )
+    language_samples = []
+    for source, translated in zip(batch_lines, translated_lines):
+        sample = translated.text
+        if any(ch in source.text for ch in "\"“«„‘'"):
+            _, sample, _ = _quote_evidence(_normalize_text(source.text), _normalize_text(sample), session_context)
+        if _alpha_character_count(sample) >= 4:
+            language_samples.append(sample)
+    translated_batch_text = " ".join(language_samples)
     detected_language = _detect_language_code(translated_batch_text)
     source_language_failure = detected_language == source_code
     if (
@@ -1777,19 +1900,19 @@ def _validate_translated_batch(
         and len(actionable_untranslated_positions) >= _batch_failure_threshold(len(batch_lines))
     ):
         failed = True
-        reasons.append(f"suspicious untranslated lines: {actionable_untranslated_positions[:5]}")
+        reasons.append(f"suspicious untranslated lines: {[p + 1 for p in actionable_untranslated_positions[:5]]}")
     if boundary_positions and len(boundary_positions) >= 2:
         failed = True
-        reasons.append(f"possible subtitle boundary drift: {boundary_positions[:5]}")
+        reasons.append(f"possible subtitle boundary drift: {[p + 1 for p in boundary_positions[:5]]}")
     if sequence_drift_positions:
         failed = True
         reasons.append(
             "probable neighboring-cue translation shift: "
-            f"{sequence_drift_positions[:8]}"
+            f"{[p + 1 for p in sequence_drift_positions[:8]]}"
         )
     if formatting_positions:
         failed = True
-        reasons.append(f"subtitle formatting mismatch: {formatting_positions[:8]}")
+        reasons.append(f"subtitle formatting mismatch: {[p + 1 for p in formatting_positions[:8]]}")
     if source_language_failure:
         failed = True
         reasons.append(f"batch output still looks like source language '{source_code}'")
@@ -1898,8 +2021,7 @@ def _reason_codes_for_line(
     elif validation and position in validation.weak_language_positions:
         codes.append("ambiguous_language")
     elif (
-        len(source) >= 8
-        and source.casefold() == translated.casefold()
+        source.casefold() == translated.casefold()
         and not _looks_like_unchanged_proper_name(source, translated, session_context)
     ):
         codes.append("unchanged_from_source")
@@ -2171,6 +2293,8 @@ class OpenAICompatibleTranslator:
             "temperature": settings.temperature,
             "max_tokens": output_limit,
         }
+        if settings.thinking_mode != "default":
+            base_payload["enable_thinking"] = settings.thinking_mode == "on"
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {settings.api_key or 'lm-studio'}",
@@ -2203,11 +2327,22 @@ class OpenAICompatibleTranslator:
                         else structured_request_modes + prompt_only_mode
                     )
                     for mode_index, (mode_name, request_payload) in enumerate(request_modes):
-                        response = await client.post(
-                            url + "/chat/completions",
-                            json=request_payload,
-                            headers=headers,
-                        )
+                        call_start = time.monotonic()
+                        try:
+                            response = await client.post(
+                                url + "/chat/completions",
+                                json=request_payload,
+                                headers=headers,
+                            )
+                        except httpx.RequestError as exc:
+                            if log_event:
+                                log_event("warn", f"{schema_name} · {type(exc).__name__} after "
+                                          f"{time.monotonic() - call_start:.2f}s · {mode_name}")
+                            raise
+                        finally:
+                            elapsed = time.monotonic() - call_start
+                            if attempt is not None:
+                                attempt.elapsed_seconds = round(elapsed, 3)
                         if response.status_code >= 400:
                             can_fallback = (
                                 mode_index < len(request_modes) - 1
@@ -2234,13 +2369,13 @@ class OpenAICompatibleTranslator:
                             level = "warn" if fallback or reached_length_limit else "info"
                             message = f"Model response mode for {schema_name}: {mode_name}"
                             if diagnostics:
-                                message += f" | {diagnostics}"
+                                message += f" | {diagnostics} | {elapsed:.2f}s"
                             if log_event:
                                 log_event(level, message)
                             else:
                                 getattr(logger, "warning" if level == "warn" else "info")(message)
                         try:
-                            return _extract_json_blob(_extract_message_text(payload))
+                            return _extract_json_blob(_extract_message_text(payload), log_event)
                         except ValueError as exc:
                             if attempt is not None:
                                 attempt.response_invalid = True
@@ -2496,6 +2631,7 @@ class OpenAICompatibleTranslator:
         translated_lines: list[SubtitleLine],
         log_event: LogEvent | None = None,
         should_pause: StopCheck | None = None,
+        source_batches: list[list[SubtitleLine]] | None = None,
     ) -> tuple[list[SubtitleValidationIssue], JobValidationStats]:
         issues: list[SubtitleValidationIssue] = []
         stats = JobValidationStats()
@@ -2508,7 +2644,8 @@ class OpenAICompatibleTranslator:
         if stats.error_subtitles and log_event:
             log_event("error", f"Unpaired subtitle cues: {len(missing)} missing translations, {len(extra)} extra translations")
 
-        for batch_number, batch in enumerate(chunk_lines(source_lines, settings.batch_size), start=1):
+        batches = source_batches if source_batches is not None else chunk_lines(source_lines, settings.batch_size)
+        for batch_number, batch in enumerate(batches, start=1):
             await asyncio.sleep(0)
             if should_pause and should_pause():
                 raise ReviewPauseRequested
@@ -2551,7 +2688,7 @@ class OpenAICompatibleTranslator:
             if log_event:
                 log_event(
                     "warn",
-                    f"Batch {batch_number} flagged {len(flagged_positions)} suspect subtitle(s): positions {flagged_positions[:8]}",
+                    f"Batch {batch_number} flagged {len(flagged_positions)} suspect subtitle(s): cues {[p + 1 for p in flagged_positions[:8]]}",
                 )
 
         for source_line in missing:
@@ -2591,6 +2728,7 @@ class OpenAICompatibleTranslator:
         extra_instruction: str = "",
         log_event: LogEvent | None = None,
         attempt: BatchModelAttempt | None = None,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[list[SubtitleLine], SessionContext | None, list[VisualDoubt]]:
         include_state_update = settings.structured_context if include_state_update is None else include_state_update
         visual_scene_contexts = _visual_contexts_for_batch_lines(batch_lines, visual_scene_contexts)
@@ -2602,7 +2740,7 @@ class OpenAICompatibleTranslator:
             protected = protect_subtitle_formatting(line.text)
             item = {
                 "position": line.position,
-                "text": protected.model_text,
+                "text": normalize_dialogue_quotes(protected.model_text),
             }
             if allow_visual_doubts:
                 item["start_time"] = line.start_time
@@ -2657,6 +2795,18 @@ class OpenAICompatibleTranslator:
             user_payload["visual_scene_context"] = [
                 item.model_dump() for item in visual_scene_contexts
             ]
+        if dialogue and line_payload:
+            system_instruction += dialogue.attach(user_payload, line_payload)
+        if allow_visual_doubts or extra_instruction:
+            system_instruction += (
+                f" Write every translations entry in {_language_prompt_label(settings.target_language)}, "
+                "including short replies and both turns of dialogue. Translate quoted phrases in full. "
+                "Keep names and intentional third-language speech where appropriate."
+            )
+            user_payload["task"] = (
+                f"Translate every source line into {user_payload['target_language']}. "
+                "Return only target dialogue in translated_text, including short replies and any quoted content."
+            )
         messages = [
             {
                 "role": "system",
@@ -2667,6 +2817,14 @@ class OpenAICompatibleTranslator:
                 "content": json.dumps(user_payload, ensure_ascii=False),
             },
         ]
+        if dialogue and dialogue.analysis.forms:
+            messages = add_forms(messages, dialogue.analysis.forms, skip_thanks_only=not extra_instruction, optional=True)
+        if attempt is not None and dialogue:
+            for row in json.loads(messages[1]["content"])["lines"]:
+                if row.get("person_agreement"):
+                    attempt.hints_sent[row["position"]] = row["person_agreement"]
+                if row.get("agreement_forms"):
+                    attempt.forms_sent[row["position"]] = row["agreement_forms"]
         if log_event:
             references_payload = [
                 reference
@@ -2690,6 +2848,7 @@ class OpenAICompatibleTranslator:
                 + f"; {len(batch_lines)} source line(s), {reference_count} reference match(es)"
                 + f"; active prompt blocks: {', '.join(active_prompt_blocks) if active_prompt_blocks else 'base only'}",
             )
+        request_started = time.monotonic()
         data = await self._chat_json(
             settings,
             messages,
@@ -2702,12 +2861,15 @@ class OpenAICompatibleTranslator:
                 if allow_visual_doubts
                 else _translation_schema(
                     include_state_update=include_state_update,
+                    label_target=bool(extra_instruction),
                     expected_positions=[line.position for line in batch_lines],
                 )
             ),
             log_event=log_event,
             attempt=attempt,
         )
+        if attempt is not None:
+            attempt.elapsed_seconds = round(time.monotonic() - request_started, 3)
         expected_positions = {line.position for line in batch_lines}
         translated_by_position: dict[int, SubtitleLine] = {}
         seen_positions: set[int] = set()
@@ -2732,7 +2894,7 @@ class OpenAICompatibleTranslator:
                 continue
             translated_by_position[position] = SubtitleLine(
                 position=position,
-                text=restore_subtitle_formatting(
+                text=restore_recovery_layout(
                     source_by_position[position].text,
                     translated_text,
                 ),
@@ -2740,9 +2902,24 @@ class OpenAICompatibleTranslator:
         for position in duplicate_positions:
             translated_by_position.pop(position, None)
         usable_positions = {position for position, line in translated_by_position.items() if line.text.strip()}
+        copied = []
+        clipped = []
+        for position in sorted(usable_positions):
+            source = _normalize_text(source_by_position[position].text)
+            output = _normalize_text(translated_by_position[position].text)
+            if _cut_off_at_quote(source, output):
+                clipped.append(position + 1)
+            elif source.casefold() == output.casefold():
+                copied.append(position + 1)
+        if log_event:
+            if clipped:
+                log_event("warn", f"Possible incomplete quotation in cues {clipped}")
+            if copied:
+                log_event("info", f"Unchanged before validation · {len(copied)}/{len(batch_lines)} cues · {copied}")
         missing_positions = sorted(expected_positions - usable_positions)
         if attempt is not None:
             attempt.missing_cues = len(missing_positions)
+            attempt.hinted_output = {p: translated_by_position[p].text for p in attempt.hints_sent if p in usable_positions}
             attempt.response_invalid = bool(missing_positions) and not usable_positions
         if log_event and (missing_positions or duplicate_positions or unexpected_positions or invalid_positions):
             details = []
@@ -2763,13 +2940,16 @@ class OpenAICompatibleTranslator:
             translated_by_position.get(line.position, SubtitleLine(position=line.position, text=""))
             for line in batch_lines
         ]
+        copied_batch = len(batch_lines) >= 4 and len(copied) + len(clipped) >= 0.8 * len(batch_lines)
+        if copied_batch and log_event:
+            log_event("warn", "Most cues echo the source. Ignoring this response's context update and visual questions.")
         merged_context = (
             merge_session_context(session_context, data.get("state_update") or {})
-            if include_state_update and not (attempt and attempt.needs_response_recovery)
+            if include_state_update and not copied_batch and not (attempt and attempt.needs_response_recovery)
             else session_context
         )
         visual_doubts: list[VisualDoubt] = []
-        if allow_visual_doubts:
+        if allow_visual_doubts and not copied_batch:
             for item in _model_list(data.get("visual_doubts")):
                 try:
                     position = int(item.get("position"))
@@ -2787,8 +2967,9 @@ class OpenAICompatibleTranslator:
                             ),
                         }
                     visual_doubts.append(VisualDoubt.model_validate(item))
-                except Exception:
-                    continue
+                except (ValueError, TypeError, AttributeError, OverflowError):
+                    if log_event:
+                        log_event("warn", "Discarded malformed visual question in translation response")
         return ordered, merged_context, visual_doubts
 
     async def clarify_visual_doubts(
@@ -2800,6 +2981,7 @@ class OpenAICompatibleTranslator:
         doubts: list[VisualDoubt],
         frames: list[ExtractedVisualFrame],
         log_event: LogEvent | None = None,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[list[SubtitleLine], list[VisualObservation]]:
         source_by_position = {line.position: line for line in batch_lines}
         translated_by_position = {line.position: line for line in translated_lines}
@@ -2813,10 +2995,11 @@ class OpenAICompatibleTranslator:
             doubtful_lines.append(
                 {
                     "position": doubt.position,
-                    "source_text": strip_subtitle_formatting(source.text),
+                    "source_text": normalize_dialogue_quotes(strip_subtitle_formatting(source.text)),
                     "start_time": source.start_time,
                     "end_time": source.end_time,
                     "provisional_translation": provisional.text,
+                    **(dialogue.recovery_fields(doubt.position) if dialogue else {}),
                     "current_translation": doubt.current_translation,
                     "alternative_translation": doubt.alternative_translation,
                     "translation_impact": doubt.translation_impact,
@@ -2961,6 +3144,7 @@ class OpenAICompatibleTranslator:
         *,
         visual_frame_data_url: str = "",
         visual_evidence: dict[str, Any] | None = None,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[SubtitleLine, BatchProcessingStats]:
         instruction_parts = [
             _effective_prompt(settings, "prompt_line_revision_system", DEFAULT_LINE_REVISION_SYSTEM_PROMPT)
@@ -2990,7 +3174,7 @@ class OpenAICompatibleTranslator:
         protected_source = protect_subtitle_formatting(source_line.text)
         line_payload: dict[str, Any] = {
             "position": source_line.position,
-            "source_text": protected_source.model_text,
+            "source_text": normalize_dialogue_quotes(protected_source.model_text),
             "current_translation": (
                 strip_subtitle_formatting(current_translation.text)
                 if current_translation
@@ -3012,6 +3196,12 @@ class OpenAICompatibleTranslator:
             "session_context": session_context.model_dump() if session_context else {},
             "line": line_payload,
         }
+        if dialogue and (evidence := dialogue.recovery_fields(source_line.position)):
+            line_payload.update(evidence)
+            system_instruction += (
+                " Use person_agreement and agreement_forms as tentative evidence. "
+                "Give explicit review instructions priority."
+            )
         if visual_frame_data_url:
             user_payload["visual_evidence"] = {
                 "source_start_time": source_line.start_time,
@@ -3050,7 +3240,7 @@ class OpenAICompatibleTranslator:
         revised_line = SubtitleLine(
             position=source_line.position,
             text=(
-                restore_subtitle_formatting(source_line.text, revised_text)
+                restore_recovery_layout(source_line.text, revised_text)
                 if revised_text != (current_translation.text if current_translation else "")
                 else revised_text
             ),
@@ -3118,11 +3308,19 @@ class OpenAICompatibleTranslator:
                 "For each position, decide whether identical text is valid (for example a name, title, "
                 "acronym, label, number, or expression shared by both languages) or whether it still "
                 "needs translation. If it needs translation, provide only the corrected target-language "
-                "subtitle in text. Never merge neighboring subtitle cues."
+                "subtitle in text. Translate ordinary source-language replies, questions and common nouns even "
+                "when they consist of one word. Preserve intentional third-language dialogue. "
+                "Keep every speaker turn and line break. Never merge neighboring subtitle cues. "
+                "Apply person_agreement to the indicated phrase, including gratitude by the speaker. "
+                "Use agreement_forms only when the same word fits naturally."
             ),
             **_language_prompt_payload(settings),
             "context": session_context.model_dump() if session_context else {},
-            "candidates": candidates,
+            "candidates": [
+                {**item, "source_text": normalize_dialogue_quotes(item["source_text"]),
+                 "current_translation": normalize_dialogue_quotes(item["current_translation"])}
+                for item in candidates
+            ],
         }
         messages = [
             {
@@ -3181,6 +3379,7 @@ class OpenAICompatibleTranslator:
         log_event: LogEvent | None = None,
         should_stop: StopCheck | None = None,
         partial_update: PartialBatchUpdate | None = None,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[list[SubtitleLine], BatchProcessingStats]:
         _raise_if_stop_requested(should_stop)
         if not suspicious_positions:
@@ -3212,6 +3411,7 @@ class OpenAICompatibleTranslator:
                     session_context,
                     batch_lines,
                     reference_subtitles=(reference_subtitles_by_position or {}).get(position) or [],
+                    dialogue=dialogue,
                     log_event=log_event,
                     attempt=attempt,
                 )
@@ -3224,6 +3424,8 @@ class OpenAICompatibleTranslator:
                     log_event("warn", f"Isolated retry for cue {position + 1} could not be used: {exc}")
             if not retried_line.text.strip():
                 repair_stats.pending_response_positions.append(position)
+            if position in attempt.hints_sent:
+                attempt.hinted_output[position] = retried_line.text
             _raise_if_stop_requested(should_stop)
             retried_validation = _validate_translated_batch(
                 settings,
@@ -3300,6 +3502,7 @@ class OpenAICompatibleTranslator:
         reference_subtitles: list[dict[str, Any]],
         log_event: LogEvent | None = None,
         attempt: BatchModelAttempt | None = None,
+        dialogue: DialogueEvidence | None = None,
     ) -> SubtitleLine:
         compact_context: dict[str, Any] = {}
         if session_context:
@@ -3354,7 +3557,7 @@ class OpenAICompatibleTranslator:
         protected_source = protect_subtitle_formatting(source_line.text)
         line_payload: dict[str, Any] = {
             "position": source_line.position,
-            "source_text": protected_source.model_text,
+            "source_text": normalize_dialogue_quotes(protected_source.model_text),
             "current_translation": (
                 strip_subtitle_formatting(current_translation.text)
                 if current_translation
@@ -3369,6 +3572,16 @@ class OpenAICompatibleTranslator:
                 }
                 for reference in reference_subtitles
             ]
+        if dialogue and (evidence := dialogue.recovery_fields(source_line.position)):
+            line_payload.update(evidence)
+            system_instruction += (
+                " Apply person_agreement to the indicated phrase, including gratitude by the speaker. "
+                "Use agreement_forms only when the same word fits naturally."
+            )
+            if attempt is not None:
+                attempt.hints_sent[source_line.position] = evidence["person_agreement"]
+                if "agreement_forms" in evidence:
+                    attempt.forms_sent[source_line.position] = evidence["agreement_forms"]
         messages = [
             {"role": "system", "content": system_instruction},
             {
@@ -3412,7 +3625,7 @@ class OpenAICompatibleTranslator:
         return SubtitleLine(
             position=source_line.position,
             text=(
-                restore_subtitle_formatting(source_line.text, revised_text)
+                restore_recovery_layout(source_line.text, revised_text)
                 if revised_text != (current_translation.text if current_translation else "")
                 else revised_text
             ),
@@ -3432,6 +3645,7 @@ class OpenAICompatibleTranslator:
         should_stop: StopCheck | None = None,
         partial_update: PartialBatchUpdate | None = None,
         recovery_only: bool = False,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[list[SubtitleLine], SessionContext | None, BatchProcessingStats]:
         _raise_if_stop_requested(should_stop)
         midpoint = max(1, len(batch_lines) // 2)
@@ -3447,6 +3661,7 @@ class OpenAICompatibleTranslator:
             session_context,
             reference_subtitles_by_position=reference_subtitles_by_position,
             visual_scene_contexts=visual_scene_contexts,
+            dialogue=dialogue,
             batch_index=batch_index,
             log_event=log_event,
             depth=depth + 1,
@@ -3461,6 +3676,7 @@ class OpenAICompatibleTranslator:
             context_after_first,
             reference_subtitles_by_position=reference_subtitles_by_position,
             visual_scene_contexts=visual_scene_contexts,
+            dialogue=dialogue,
             batch_index=batch_index,
             log_event=log_event,
             depth=depth + 1,
@@ -3485,6 +3701,7 @@ class OpenAICompatibleTranslator:
         should_stop: StopCheck | None = None,
         partial_update: PartialBatchUpdate | None = None,
         recovery_only: bool = False,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[list[SubtitleLine], SessionContext | None, BatchProcessingStats]:
         _raise_if_stop_requested(should_stop)
         strict_retry_instruction = _effective_prompt(
@@ -3503,6 +3720,7 @@ class OpenAICompatibleTranslator:
                 session_context,
                 reference_subtitles_by_position=reference_subtitles_by_position,
                 visual_scene_contexts=visual_scene_contexts,
+                dialogue=dialogue,
                 allow_visual_doubts=settings.adaptive_vision and not recovery_only,
                 include_state_update=False if recovery_only else None,
                 log_event=log_event,
@@ -3525,6 +3743,7 @@ class OpenAICompatibleTranslator:
                     session_context,
                     reference_subtitles_by_position=reference_subtitles_by_position,
                     visual_scene_contexts=visual_scene_contexts,
+                    dialogue=dialogue,
                     batch_index=batch_index,
                     log_event=log_event,
                     depth=depth,
@@ -3553,7 +3772,7 @@ class OpenAICompatibleTranslator:
                 else "language detector had no confident batch result"
             )
             if validation.suspicious_positions:
-                detection_note += f"; suspicious line positions: {validation.suspicious_positions[:8]}"
+                detection_note += f"; suspicious cues: {[p + 1 for p in validation.suspicious_positions]}"
             log_event(
                 "warn" if validation.failed else "info",
                 f"Validation {label}: {detection_note}"
@@ -3605,6 +3824,7 @@ class OpenAICompatibleTranslator:
                 translated_lines,
                 merged_context,
                 strong_positions,
+                dialogue=dialogue,
                 reference_subtitles_by_position=reference_subtitles_by_position,
                 batch_index=batch_index,
                 log_event=log_event,
@@ -3639,6 +3859,10 @@ class OpenAICompatibleTranslator:
             flagged_positions,
             merged_context,
         )
+        if validation.source_language_failure and len(flagged_positions) >= len(batch_lines) * 0.6:
+            # Whole source echoes also contain short replies. Include them in the
+            # same targeted retry rather than losing their dialogue context.
+            recovery_positions = [p for p in flagged_positions if p not in validation.weak_language_positions]
         if not recovery_positions and validation.failed:
             recovery_positions = [position for position in flagged_positions if position not in validation.weak_language_positions]
         if not recovery_positions:
@@ -3653,6 +3877,7 @@ class OpenAICompatibleTranslator:
                 f"Retrying only {len(recovery_lines)} failed line(s); valid translations remain visible",
             )
         recovered_lines: dict[int, SubtitleLine] = {}
+        echoed_positions: set[int] = set()
         response_recovery_positions = {line.position for line in translated_lines if not line.text.strip()}
         smaller_groups = bool(initial_attempt.needs_response_recovery or validation.sequence_drift_positions)
         if validation.sequence_drift_positions and log_event:
@@ -3671,6 +3896,7 @@ class OpenAICompatibleTranslator:
                     merged_context,
                     reference_subtitles_by_position=reference_subtitles_by_position,
                     visual_scene_contexts=visual_scene_contexts,
+                    dialogue=dialogue,
                     allow_visual_doubts=False,
                     include_state_update=False,
                     extra_instruction=strict_retry_instruction,
@@ -3678,6 +3904,17 @@ class OpenAICompatibleTranslator:
                     attempt=attempt,
                 )
                 recovered_lines.update((line.position, line) for line in chunk_lines_result if line.text.strip())
+                if len(recovery_chunk) >= 4 and not smaller_groups and not echoed_positions:
+                    repeated = {
+                        line.position for line in recovery_chunk
+                        if line.position in recovered_lines and _line_looks_untranslated(
+                            line.text, recovered_lines[line.position].text, merged_context)
+                    }
+                    if len(repeated) >= len(recovery_chunk) * 0.6:
+                        echoed_positions.update(repeated)
+                        if log_event:
+                            log_event("warn", f"Retry echoed {len(repeated)} cues. Retrying those cues once in smaller groups.")
+                        return True
             except ModelResponseError as exc:
                 attempt.response_invalid = True
                 attempt.missing_cues = len(recovery_chunk)
@@ -3700,7 +3937,8 @@ class OpenAICompatibleTranslator:
         for recovery_chunk in chunk_lines(recovery_lines, group_size):
             split_after_failure = await recover_chunk(recovery_chunk)
             if split_after_failure and not smaller_groups:
-                missing = [line for line in recovery_chunk if line.position not in recovered_lines]
+                missing = [line for line in recovery_chunk
+                           if line.position not in recovered_lines or line.position in echoed_positions]
                 if len(missing) > 1:
                     for smaller_chunk in chunk_lines(missing, self._response_repair_group_size(len(missing))):
                         await recover_chunk(smaller_chunk)
@@ -3771,6 +4009,7 @@ class OpenAICompatibleTranslator:
                 merged_lines,
                 merged_context,
                 repair_positions,
+                dialogue=dialogue,
                 reference_subtitles_by_position=reference_subtitles_by_position,
                 batch_index=batch_index,
                 log_event=log_event,
@@ -3832,7 +4071,7 @@ class OpenAICompatibleTranslator:
         if final_failed_positions and log_event:
             log_event(
                 "error",
-                f"Bounded recovery stopped with {len(final_failed_positions)} unresolved line(s): {final_failed_positions[:12]}",
+                f"Bounded recovery stopped with {len(final_failed_positions)} unresolved line(s): {[p + 1 for p in final_failed_positions[:12]]}",
             )
         return merged_lines, merged_context, BatchProcessingStats(
             suspicious_count=len(flagged_positions),
@@ -3864,6 +4103,7 @@ class OpenAICompatibleTranslator:
         should_stop: StopCheck | None = None,
         partial_update: PartialBatchUpdate | None = None,
         recovery_only: bool = False,
+        dialogue: DialogueEvidence | None = None,
     ) -> tuple[list[SubtitleLine], SessionContext | None, BatchProcessingStats]:
         return await self._translate_batch_with_validation(
             settings,
@@ -3871,6 +4111,7 @@ class OpenAICompatibleTranslator:
             session_context,
             reference_subtitles_by_position=reference_subtitles_by_position,
             visual_scene_contexts=visual_scene_contexts,
+            dialogue=dialogue,
             batch_index=batch_index,
             log_event=log_event,
             should_stop=should_stop,
