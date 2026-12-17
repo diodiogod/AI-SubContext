@@ -70,7 +70,7 @@ document.querySelector("[data-console-link]")?.setAttribute("href", returnToMode
 const jobId = window.location.pathname.split("/").filter(Boolean).pop();
 const isEmbeddedWorkspace = new URLSearchParams(window.location.search).get("embedded") === "modern";
 let embeddedWorkspaceVisible = !isEmbeddedWorkspace || window.frameElement?.getAttribute("aria-hidden") !== "true";
-const VALID_REVIEW_FILTERS = new Set(["all", "flagged", "suspect", "error", "fixed", "edited", "active", "pending", "missing", "normal"]);
+const VALID_REVIEW_FILTERS = new Set(["all", "gender", "flagged", "suspect", "error", "fixed", "edited", "active", "pending", "missing", "normal"]);
 const EXTRA_REVIEW_FILTERS = { suspect: "Suspect", error: "Error", fixed: "Fixed", edited: "Edited", active: "Active", pending: "Pending", missing: "Missing", normal: "Normal" };
 const requestedReviewFilter = new URLSearchParams(window.location.search).get("filter");
 let requestedReviewLine = new URLSearchParams(window.location.search).get("line");
@@ -587,6 +587,7 @@ function captureReviewUiState() {
     bulkInstructionDraft,
     selectionAnchorPosition,
     openBatchIndex,
+    genderChoices: [...genderChoices],
     lineDrafts: [...lineDrafts.entries()],
     instructionDrafts: [...instructionDrafts.entries()],
     contextDrafts: [...contextDrafts.entries()],
@@ -641,6 +642,7 @@ function restoreReviewUiState() {
   selectionAnchorPosition = parseStoredNumber(state.selectionAnchorPosition);
   bulkInstructionDraft = String(state.bulkInstructionDraft || "");
   openBatchIndex = parseStoredPositiveNumber(state.openBatchIndex);
+  restoreGenderChoices(state.genderChoices);
   lineDrafts.clear();
   reviewFilterRevision += 1;
   for (const [key, value] of Array.isArray(state.lineDrafts) ? state.lineDrafts : []) {
@@ -1151,6 +1153,7 @@ function getLines(job) {
     const references = referenceMap.get(position) || [];
     return {
       position,
+      gender: job.gender_review?.items?.[position],
       has_source: Boolean(line),
       has_visual_cues: Boolean(line && visualRanges[visualRangeIndex]?.[0] <= position),
       source_text: line?.text || "",
@@ -1192,10 +1195,11 @@ function filteredLines(job) {
   const lineNumber = /^#\s*(\d+)$/.exec(search);
   if (currentFilter === "all" && !search) return lines;
   const entry = reviewLinesCache.get(job);
-  const revision = search || currentFilter === "suspect" ? reviewFilterRevision : 0;
+  const revision = search || currentFilter === "suspect" || currentFilter === "gender" ? reviewFilterRevision : 0;
   const cached = entry?.filtered;
   if (cached?.filter === currentFilter && cached.search === search && cached.revision === revision) return cached.lines;
   const results = lines.filter(line => {
+    if (currentFilter === "gender" && !genderVisible(line)) return false;
     if (currentFilter === "flagged" && !["suspect", "error"].includes(line.status)) return false;
     if (currentFilter === "suspect") {
       const transientResolved = transientSuspectResolved.has(line.position)
@@ -1221,6 +1225,7 @@ function filteredLines(job) {
       ? (line.searchTranslation ??= searchableSubtitleText(line.translated_text)).includes(search)
       : searchableSubtitleText(draft).includes(search));
   });
+  if (currentFilter === "gender") results.sort((a, b) => Number(b.gender.kind === "conflict") - Number(a.gender.kind === "conflict"));
   if (entry) entry.filtered = { filter: currentFilter, search, revision, lines: results };
   return results;
 }
@@ -1228,10 +1233,11 @@ function filteredLines(job) {
 function countFilters(job) {
   const lines = getLines(job);
   const entry = reviewLinesCache.get(job);
-  if (entry?.counts) return entry.counts;
+  if (entry?.counts && entry.genderRevision === reviewFilterRevision) return entry.counts;
   const counts = Object.fromEntries([...VALID_REVIEW_FILTERS].map(key => [key, 0]));
   counts.all = lines.length;
   for (const line of lines) {
+    if (line.gender && !genderChoice(line)?.dismissed) counts.gender += 1;
     if (["suspect", "error", "pending", "normal"].includes(line.status)) counts[line.status] += 1;
     if (["suspect", "error"].includes(line.status)) counts.flagged += 1;
     if (["translating", "provisional", "retrying"].includes(line.status)) counts.active += 1;
@@ -1239,7 +1245,7 @@ function countFilters(job) {
     if (line.status === "manual_fixed") counts.edited += 1;
     if (line.status === "missing" || line.reason_tags.includes("missing_output")) counts.missing += 1;
   }
-  if (entry) entry.counts = counts;
+  if (entry) { entry.counts = counts; entry.genderRevision = reviewFilterRevision; }
   return counts;
 }
 
@@ -1247,6 +1253,7 @@ function renderFilters(job) {
   const counts = countFilters(job);
   for (const button of filtersEl.querySelectorAll("[data-filter]")) {
     const key = button.dataset.filter;
+    if (key === "gender") button.hidden = !job.gender_review;
     const active = currentFilter === key;
     button.classList.toggle("is-active", active);
     button.setAttribute("aria-pressed", String(active));
@@ -1275,6 +1282,10 @@ function clearTransientSuspectResolved() {
 function changeReviewFilter(filter) {
   if (!VALID_REVIEW_FILTERS.has(filter)) return;
   if (currentFilter === "suspect" && filter !== "suspect") clearTransientSuspectResolved();
+  if (filter === "gender") {
+    selectedPositions.clear();
+    setSelectionMode(false, { render: false });
+  }
   currentFilter = filter;
   const url = new URL(window.location.href);
   if (filter === "all") url.searchParams.delete("filter");
@@ -1364,15 +1375,16 @@ function renderReviewTableCells(line, columns, { source_language, target_languag
   const sourceContent = hasSource
     ? line.source_text ? renderSubtitlePreview(line.source_text, { compact: true, language: source_language }) : '<span class="job-meta">Extra translated cue</span>'
     : "";
-  const translationContent = hasTranslation
+  const previewContent = hasTranslation
     ? translated ? renderSubtitlePreview(translated, { compact: true, language: target_language }) : `<span>${emptyTranslationLabel(line.status)}</span>`
     : "";
 
+  const translationContent = markAgreement(previewContent, line);
   const renderCell = key => {
     switch (key) {
       case "line": return `<span class="review-card-label" aria-hidden="true">Line </span>${line.position + 1}${line.has_visual_cues ? '<span class="review-visual-icon review-visual-marker" title="Saved visual cues" aria-hidden="true"></span>' : ""}`;
       case "time": return `<div class="table-time">${escapeHtml(line.start_time && line.end_time ? `${line.start_time} – ${line.end_time}` : "—")}</div>`;
-      case "status": return statusBadge(line.status);
+      case "status": return statusBadge(line.status) + genderBadge(line);
       case "reason": return `<div class="table-reasons">${renderReasonTags(line.reason_tags)}</div>`;
       case "subtitle": return `
         <div class="stacked-subtitle-pair">
@@ -1497,6 +1509,7 @@ function moveReviewPage(direction) {
 }
 
 function renderTable(job) {
+  renderGenderBar(job);
   const columns = visibleReviewColumns();
   const rows = filteredLines(job);
   updateSelectionControls(rows);
@@ -1506,8 +1519,8 @@ function renderTable(job) {
     selectedPosition = null;
     renderPagination(rows, reviewPage(rows));
     tableBody.innerHTML = `<tr role="row"><td role="gridcell" colspan="${Math.max(1, columns.length + Number(selectionMode))}" class="job-meta review-empty-results">
-      <strong>No matching subtitles</strong>
-      <span>Try another search or filter.</span>
+      <strong>${currentFilter === "gender" && !currentSearch ? "No lines in this review" : "No matching subtitles"}</strong>
+      <span>${currentFilter === "gender" && !currentSearch ? "Gender checks cover selected expressions only." : "Try another search or filter."}</span>
       <button type="button" class="ghost" id="review-clear-filters">Show all lines</button>
     </td></tr>`;
     return;
@@ -1569,6 +1582,7 @@ function replaceReviewInspector(markup, position) {
   const samePosition = sideBody.dataset.position === String(position);
   sideBody.innerHTML = markup;
   sideBody.dataset.position = String(position);
+  if (!samePosition && currentFilter === "gender") sideBody.scrollTop = 0;
   if (!samePosition || !focusId) return;
   const replacement = document.getElementById(focusId);
   if (replacement && !replacement.disabled) {
@@ -1790,7 +1804,7 @@ function renderSide(job) {
       ${(line.start_time && line.end_time) ? `<span class="job-fact">${retimed ? "Source " : ""}${escapeHtml(`${line.start_time} – ${line.end_time}`)}</span>` : ""}
       ${retimed ? `<span class="job-fact">Translation ${escapeHtml(`${outputStart} – ${outputEnd}`)}</span>` : ""}
     </div>
-    ${line.reason_tags.length ? `<div class="review-reason-row">${renderReasonTags(line.reason_tags)}</div>` : ""}
+    ${line.reason_tags.length && currentFilter !== "gender" ? `<div class="review-reason-row">${renderReasonTags(line.reason_tags)}</div>` : ""}
     <div class="review-source-block">
       <div class="review-translation-header">
         <div class="mini-eyebrow">Source</div>
@@ -1807,8 +1821,9 @@ function renderSide(job) {
           <button type="button" class="ghost" id="workspace-edit-line" aria-controls="workspace-editor" aria-expanded="${editorOpen}">${editorOpen ? "Hide editor" : "Edit line"}</button>
         </div>
       </div>
-      <div id="workspace-translation-preview" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto">${draft ? renderSubtitlePreview(draft) : `<p class="job-meta">${emptyTranslationLabel(line.status)}</p>`}</div>
+      <div id="workspace-translation-preview" lang="${escapeHtml(job.settings?.target_language || "")}" dir="auto">${draft ? markAgreement(renderSubtitlePreview(draft), line) : `<p class="job-meta">${emptyTranslationLabel(line.status)}</p>`}</div>
     </div>
+    ${editorOpen ? "" : genderInspector(job, line, actionBusy || hasDraft)}
     ${renderVisualCue(visual, actionBusy)}
     <section class="review-raw-editor" id="workspace-editor" aria-label="Translation editor" ${editorOpen ? "" : "hidden"}>
       <div class="review-format-tools" role="group" aria-label="Subtitle formatting">
@@ -1886,6 +1901,7 @@ function renderHeader(job) {
 
 function renderAll() {
   if (!currentJob) return;
+  if (currentFilter === "gender" && !currentJob.gender_review) currentFilter = "all";
   syncReviewSearchControl();
   renderHeader(currentJob);
   renderFilters(currentJob);
@@ -2115,7 +2131,7 @@ async function confirmRemoveSelectedSubtitle() {
   await saveLine("remove");
 }
 
-async function saveLineAt(position, text, mode = "save") {
+async function saveLineAt(position, text, mode = "save", expectedText) {
   if (!currentJob) return false;
   const priorLine = getLine(currentJob, position);
   let mutationSucceeded = false;
@@ -2124,8 +2140,9 @@ async function saveLineAt(position, text, mode = "save") {
     const response = await fetch(`/api/jobs/${jobId}/lines/${position}?view=review`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, resolution_mode: mode }),
+      body: JSON.stringify({ text, resolution_mode: mode, expected_text: expectedText }),
     });
+    if (response.status === 409) throw new Error("This line changed. Refresh to see the latest translation.");
     if (!response.ok) throw new Error(`Could not update line ${position + 1}.`);
     currentJob = await response.json();
     lastReviewPayload = "";
@@ -3409,7 +3426,8 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-    const saveButton = document.getElementById("workspace-save");
+    const saveButton = document.getElementById("gender-accept") || document.getElementById("workspace-save");
+    if (currentFilter === "gender" && !lineDrafts.has(lineKey(selectedPosition)) && saveButton?.id !== "gender-accept") { event.preventDefault(); return; }
     if (saveButton && (!compactReview.matches || mobileEditorOpen)
         && (!isTyping || sideBody.contains(target))) {
       event.preventDefault();

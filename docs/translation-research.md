@@ -2,7 +2,7 @@
 
 **Goal** Reduce speaker and addressee mistakes in Brazilian Portuguese while preserving meaning, natural wording and speed. Keep production unchanged during experiments. Use the same local model unless a trial explicitly adds a component.
 
-**Current state** Intelligent batching is opt-in under Advanced runtime settings. It uses guarded local timing with a hard size limit and stores exclusive batch end offsets on each job. Agreement hints and proofreading remain experiments. [Listener, batching and memory results](translation-results.md#automatic-listener-and-speaker-aware-batches-december-12-2026) · [Vision protocol](visual-translation-benchmark.md)
+**Current state** Version 0.5.1 offers intelligent batching, recurring voice analysis, automatic listener links, phrase agreement hints and optional word forms. The confidence trials use offline replays only. Keep thinking enabled. [Listener, batching and memory results](translation-results.md#automatic-listener-and-speaker-aware-batches-december-12-2026) · [Vision protocol](visual-translation-benchmark.md)
 
 ## First round
 
@@ -48,6 +48,8 @@ Start with English source subtitles. Rank possible cuts near the target size, lo
 First label candidate cuts as acceptable, disruptive or uncertain without seeing model outputs. Include unflagged cuts and a sample of alternative cuts. Track disruptive cuts, extra batches, size distribution and runtime. Compare fixed 25, variable size and fixed 25 with read-only overlap. Hold call count constant where feasible. Test a soft target of 25 with a ±6 search range, subject to prompt capacity. If no good break exists, try overlap. Require complete ordered coverage, deterministic resume and stable cue IDs. Never score a heuristic solely by how often it avoids its own triggers.
 
 ## Active first-pass work
+
+- [Voice confidence and presentation](translation-results.md#voice-confidence-and-presentation-december-17-2026). Compare any future approach to phrase hints using paired outcomes. Measure voice attribution, speaker agreement and listener links separately. Treat percentages as experimental until calibrated against independently verified examples, especially short, overlapping and offscreen speech. Keep voice labels outside subtitle strings.
 
 Resume here after a context reset. The objective is automatic first-pass translation. Snapshot the initial output before validation. Keep reference labels out of prompts and count missing, untranslated and degraded lines. Record changed boundaries, extra calls and time separately.
 

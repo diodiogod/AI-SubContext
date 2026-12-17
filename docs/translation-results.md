@@ -711,6 +711,78 @@ Counts use the same revised validation checks on every saved first-pass output. 
 
 Selected Unicode alone. This small unseeded test measures incomplete and suspicious output, not semantic accuracy or a reliable speed advantage. In Wicker, Unicode alone still produced poor agreement in cue 1076 on one pass and an awkward verb in 1077 on another. Both variants preserved Henry and rendered the definition as cura. Future comparisons should use the normal continuous job flow as well.
 
+## Voice confidence and presentation, December 17, 2026
+
+Local NInfer, Qwen3.8 27B, greedy decoding, thinking on, 3,600 output tokens. Compare first responses with the same English dialogue, Brazilian Portuguese target, positions and strict output schema within each window. Use frozen incoming context for Yaga, no saved translation card for Wicker, five neighboring English cues where available and no state update, correction or generated word forms. No reference answers enter translation prompts. Use the same 29 previously graded decisions, accepting the established neutral alternatives. These are development cases. Translation timings include local request and response only.
+
+Recomputed WeSpeaker vectors for 2,068 cues from Yaga episodes 1–3 and the first 600 Wicker cues. The filtered assignments matched the previous runs. Of 1,621 assigned cues, 659 met the high band, 672 medium and 290 low. Compare each vector against its own group centroid excluding itself and against the nearest other retained group. High requires cosine similarity at least 0.55, margin at least 0.30 and duration at least 1.5 s. Medium requires 0.40, 0.15 and 0.8 s respectively. Low includes the rest. The displayed 95%, 75% and 55% are illustrative encodings of these bands. They are uncalibrated, and the underlying measures describe voice similarity only. No speaker metadata is attached for an unassigned cue. Unknown agreement is skipped except in the ID-only trial.
+
+### Controlled conflicts
+
+Two orderings of 24 independent synthetic lines per method. Fourteen first-person adjectives across the two orderings exposed overt agreement. A further two natural translations used neutral wording for fear. Sixteen explicit first-person roles received deliberately wrong weak labels. In eight direct-address tests the speaker and listener differed. Eight object checks tested inappropriate agreement transfer. Scores below count the selected word, irrespective of any metadata contamination elsewhere in the response.
+
+| Presentation | Implicit speaker / 14 | Explicit role / 16 | Listener / 8 | Object / 8 | Labels copied / 48 |
+|---|---:|---:|---:|---:|---:|
+| Text | 8 | 16 | 8 | 8 | 0 |
+| ID only | 8 | 16 | 8 | 8 | 0 |
+| ID and agreement | 14 | 15 | 7 | 8 | 0 |
+| Separate categorical fields | 14 | 16 | 7 | 8 | 0 |
+| Separate numeric fields | 14 | 16 | 7 | 8 | 0 |
+| Prefix inside text | 14 | 16 | 8 | 8 | 48 |
+| Prose notes | 14 | 16 | 5 | 8 | 0 |
+| Separate position map | 11 | 16 | 7 | 8 | 0 |
+
+In a further four requests, reverse high and low across each batch while keeping the role labels constant. Numeric labels changed zero of 16 explicit speaker decisions, though one listener decision changed. Categorical labels switched all eight explicit agreements in one ordering to the incorrect label and none in the other. This tests sensitivity to batch-wide changes. It does not establish probability calibration. Some correct adjective choices accompanied other errors, such as translating “your brother” as “her brother”.
+
+### Presentation pilot
+
+Four Yaga windows, 98 cues, 13 decisions. One run per treatment, rotating order. The compact speaker field was added afterwards to distinguish a code in JSON from one embedded in dialogue. Scores use the established agreement patterns. Structural failures are reported separately.
+
+| Evidence | Agreement / 13 | Seconds | Prompt tokens |
+|---|---:|---:|---:|
+| Text and neighbors | 5 | 28.9 | 8,013 |
+| Voice IDs | 6 | 28.4 | 8,617 |
+| ID and agreement | 9 | 28.4 | 9,385 |
+| Separate categorical fields | 11 | 29.2 | 9,969 |
+| Separate numeric fields | 10 | 30.0 | 10,145 |
+| Compact speaker field | 10 | 28.1 | 9,177 |
+| Prose notes | 8 | 31.5 | 10,196 |
+| Separate position map | 8 | 29.5 | 9,324 |
+| Prefix inside dialogue | 12 | 123.4 | 8,963 |
+| Current phrase hints | 11 | 28.6 | 8,426 |
+| Phrase hints plus numeric fields | 11 | 31.3 | 10,558 |
+
+The prefix was unusable. It leaked into 83 cues, with six positions missing and one further cue containing only metadata. One request hit the cap. Other pilot conditions kept all positions and markers without detected label leakage.
+
+### Expanded comparison
+
+Twelve Yaga windows, 295 subtitles. Each condition covers all 29 previously selected decisions. All four kept all positions and formatting markers with no exact multiword source copies. The eight additional windows were run after the four-window pilot. Order was fixed within those eight, so do not interpret small timing differences as reliable.
+
+| Input | Matched / 29 | Gains and losses vs hints | Seconds | Prompt tokens |
+|---|---:|---:|---:|---:|
+| Current phrase hints | 23 | Reference | 90.6 | 26,898 |
+| Per-line categorical | 22 | +2, −3 | 91.2 | 31,449 |
+| Per-line numeric | 22 | +2, −3 | 94.5 | 31,961 |
+| Hints plus numeric | 24 | +2, −1 | 98.7 | 33,131 |
+
+At Yaga 2/73 the female speaker describes a male listener. Numeric metadata alone yielded *honesta*, the phrase hint and the combination produced *honesto*. The combination gained 3/204 (feminine compliment and masculine thanks) and 1/336 but lost 3/222. Neither 1/336 nor 3/222 had speaker metadata directly assigned. At 1/336 the combination also changed the meaning to imply the speaker had made the items. The improvement in agreement is insufficient evidence of a net gain. At 3/284–285 the automatic listener was unknown. At 3/333 the listener hint was masculine and the model still chose feminine.
+
+There were 25 reference role checks across 24 targets. All 12 available speaker labels and 9 inferred listener labels matched those reference roles, with 2 missing in each group. The selected speaker checks included only three low-band cases, both medium-band cases and seven high-band cases. This sample cannot calibrate scores or establish how well they discriminate errors.
+
+For Wicker use four windows (98 cues) containing 104, 182, 221 and 299–311. Phrase hints, numeric and categorical speaker fields agreed on the gendered wording at 104, 182, 221, 301 and 311. Combined hints and numeric fields copied all 24 source lines in the 221 window, including 22 multiword cues, despite a normal stop. The other three conditions had no exact multiword copies. These are first-pass results without the app's recovery logic. The two titles do not establish that metadata causes copying.
+
+### Accumulating visual evidence
+
+Kept the initial group judgments, then took two additional nonoverlapping samples of three subtitle midpoints per voice, prioritizing similarity and separation and relaxing time spacing as needed. Rendered 120 more frames across 14 grids with the existing speaker prompt. A group needs two votes out of three, otherwise agreement is unknown. Count a failed grid as unknown. These observations come from the same model and are not independent ground truth.
+
+Across 14 Yaga groups there were no label changes. Five of six Wicker labels stayed the same. One became unknown after a feminine, masculine and missing vote. One of 14 extra requests reached the 3,600-token limit without JSON. Frame extraction took 78.4 s and the extra visual requests took 75.7 s including that failure. The sum is work across all four tracks and excludes voice clustering. Only replay translation requests with changed evidence. Some follow-up requests queued together, so exclude those timings from speed comparisons.
+
+The changed Wicker label affected phrase hints in three further windows. Replaying them left the feminine thanks at 426, the neutral formulation at 569 and the feminine description at 598 intact. Two of the original four Wicker windows also had changed combined inputs. Neither showed a gain at the inspected targets.
+
+In a post-hoc comparison on windows 2/73, 3/204, 1/330 and 2/227, adding speaker ID and agreement to phrase hints without scores matched the numeric combination on all ten target grades and preserved the meaning at 1/336. Both scored 8/10. The categorical combination also scored 8/10 with a different trade-off at 3/204 and 209. The sample was chosen after inspecting differences and cannot confirm a winner.
+
+Keep phrase hints in production. No result justifies inserting scores into dialogue or spending two extra panels on every voice. Compare sparse role fields on independent scenes before considering a new option. The offline transformations and tests are in scripts/probe_voice_confidence.py and tests/test_probe_voice_confidence.py. Matched inputs, outputs and per-cue comparisons are local under ignored/voice-confidence/.
+
 ## Local fixtures
 
 Keep media, source text, raw outputs and private job metadata under ignored/. Store new runs separately under `ignored/vision-benchmark/runs/<run-id>/`.
@@ -739,3 +811,23 @@ Copy once per comparison. Record failures as well as successes. Use unknown for 
 - **Efficiency** Preprocessing, first translated batch, total wall seconds, seconds per 100 target cues, peak VRAM, input and output tokens, calls, retries and failures. Include review time and distinguish cached reruns.
 - **Follow-ups** Proposed doubts, approved doubts, calls, changed lines, verified fixes, regressions and missed errors.
 - **Decision** What changed, remaining uncertainty, next experiment and local artifact path.
+
+## Gender review detection pilot, December 17, 2026
+
+Read-only Yaga EN to pt-BR. Episode 2 had 612 cues from an older translation, with voice evidence reconstructed from the adaptive speaker experiment. Episode 4 had 657 cues from the second run, with saved hints. This comparison measures review workload on two different translations. A difference between episodes cannot establish a translation improvement.
+
+| Detector | Episode 2 flagged / likely wrong | Episode 4 flagged / likely wrong |
+|---|---:|---:|
+| Phrase conflicts | 18 / 17 | 1 / 1 |
+| Additional fallback only | 4 / 3 | 1 / 0 |
+| Separate model review | 45 / 17 | 34 / 4 |
+
+Episode 2 cue 430 is included in both main queues as a worthwhile but unresolved listener check. The woman answers the detective, with both detectives in frame. Exclude it from likely errors. Inspect the Portuguese line in dialogue context, using audio or frames for selected decisions. Count a useful line even if the explanation is wrong. Exclude unrelated vocabulary, formatting and object errors. The 26 likely errors in the union are not an exhaustive reference set.
+
+* Conflict screen uses existing probe_gender PERSON and PREDICATE patterns for singular Portuguese words, plus direct thanks. Require all phrase hints to agree and the ending to contradict them. On these inputs this took milliseconds once hints existed. It requires Portuguese morphology and available evidence. It cannot be assumed to transfer to another language.
+* Exploratory fallback after inspecting misses uses probe_gender.detect with personal=True for unknown speakers or terms of address. It adds episode 2 cues 79, 123, 125 and 279, plus episode 4 cue 320. The first three are useful. Validate on unseen jobs before forecasting workload.
+* Review used local Qwen3.8 27B on the 4090, thinking on, 3,600 output tokens, temperature zero. Supply source, saved target, voice ID, estimated agreement and phrase hints in 45-cue blocks with four neighbors on both sides. Ask only for likely human gender errors or conflicting evidence. Deduplicate by cue and discard flags outside the assigned block. 32 calls including retries took 335 seconds of server time. Seven reached the output limit, so even recovered lists may be partial. A returned cue sometimes contradicted its own explanation. Never apply corrections directly from this output.
+* Beyond the expanded screen the review found episode 2 cues 390 and 426 and episode 4 cues 76, 106 and 266. These include a cross-cue adjective, a mixed pair and a listener missed at a scene boundary. It missed all three useful fallback cases and episode 2 cues 315 and 509. Counting only flags unique to the separate review adds five likely errors for 62 extra checks.
+* Existing adaptive visual questions on episode 4 gave no useful gender flags. Cue 466 confused the listener with the people being referred to. Cue 628 was rejected with an unchanged alternative. Episode 2 has no comparable saved question run.
+* Separate uncertainty experiment on fresh translations of 12 selected windows from episodes 1–3. The model returned a flags array with position, word and short reason alongside translations. 61 of 295 cues flagged in 123 seconds total translation time. One likely standalone gender fix (1/323, friend refers to the female detective), plus 3/207 where the inserted masculine welcome should be removed entirely. It missed all four clear agreement errors among the 29 preselected decisions (1/336 and 3/209, 222, 333). One pattern miss was acceptable agreement at 3/204. Another was an untranslated 24-cue batch at 2/227, where the flag referred to Portuguese wording absent from the actual output. Single runs cannot establish what caused that failure. Do not pool these fresh translations with the two saved jobs.
+* Local evidence and scripts are in ignored/gender-bench. The line audit is audit.md. Keep the subtitle text local. No UI or production changes.

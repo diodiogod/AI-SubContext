@@ -12,6 +12,7 @@
     />
     <link rel="stylesheet" href="/static/app.css?v=20261125-dialogs-9" />
     <link rel="stylesheet" href="/static/modern.css?v=20261125-dialogs-9" />
+    <link rel="stylesheet" href="/static/gender_review.css?v=20261217" />
   </head>
   <body class="tool-page review-page">
     <main class="shell review-shell tool-shell">
@@ -41,6 +42,8 @@
             <button type="button" class="review-filter filter-flagged" data-filter="flagged" aria-pressed="false">Flagged <strong>0</strong></button>
             <button type="button" class="review-filter filter-suspect" data-filter="suspect" aria-pressed="false">Suspect <strong>0</strong></button>
             <button type="button" class="review-filter filter-error" data-filter="error" aria-pressed="false">Error <strong>0</strong></button>
+            <button type="button" class="review-filter" data-filter="gender" aria-pressed="false" hidden
+              title="Gender agreement · English to Brazilian Portuguese only">Gender review <strong>0</strong></button>
             <select id="review-more-filters" aria-label="More subtitle filters">
               <option value="">More filters</option>
               <option value="suspect" data-compact-filter hidden>Suspect</option>
@@ -77,6 +80,8 @@
 
       <section class="review-layout">
         <section class="panel review-table-panel">
+          <div>
+          <div id="gender-bar" hidden></div>
           <div class="review-table-headbar">
             <div id="review-table-summary" class="job-meta" role="status" aria-live="polite"></div>
             <div class="review-table-tools">
@@ -94,6 +99,7 @@
               <button type="button" id="review-select-lines" class="ghost" aria-pressed="false">Select lines</button>
               <button type="button" id="review-column-open" class="ghost" aria-haspopup="dialog">Columns</button>
             </div>
+          </div>
           </div>
           <div class="review-selection-bar" id="review-selection-bar" hidden>
             <span id="review-selection-count" class="job-meta" role="status"></span>
@@ -214,7 +220,8 @@
 
     <script src="/static/context_sections.js?v=20261125-dialogs-9"></script>
     <script src="/static/dialog_controls.js?v=20261125-dialogs-9"></script>
-    <script src="/static/review.js?v=20261212-batches"></script>
+    <script src="/static/gender_review.js?v=20261217"></script>
+    <script src="/static/review.js?v=20261217-gender"></script>
     <script src="/static/modern_shell.js?v=20261125-dialogs-9"></script>
   </body>
   </html>

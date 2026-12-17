@@ -16,7 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app import voice
+from app import gender_review, voice
+from app.batching import milliseconds
 from app.config import DEFAULT_MAX_COMPLETION_TOKENS, TranslationSettings
 from app.job_manager import (
     DuplicateActiveJobError,
@@ -401,6 +402,7 @@ def _job_review_payload(job: TranslationJob) -> dict:
         )
         for issue in job.validation_issues
     ]
+    payload["gender_review"] = gender_review.review(job)
     payload["visual_cue_ranges"] = job_manager.visual_cue_ranges(job)
     payload["srt_download"] = _job_srt_download(job)
     payload.update(_job_display_labels(job))
@@ -1133,6 +1135,64 @@ async def generate_batch_context_snapshot(job_id: str, batch_index: int) -> Gene
     return GenerateContextResponse(session_context=context)
 
 
+@app.get("/api/jobs/{job_id}/lines/{position}/clip")
+def review_clip(job_id: str, position: int) -> Response:
+    job = job_manager.get_job(job_id)
+    line = next((x for x in job.original_lines if x.position == position), None) if job else None
+    if not line or not job.video_path or not Path(job.video_path).is_file():
+        raise HTTPException(404, "Source video is unavailable.")
+    start = max(0, milliseconds(line.start_time) / 1000 - 1.5)
+    duration = min(15, max(2, milliseconds(line.end_time) / 1000 - start + 1.5))
+    stream = job.speaker_analysis.stream if job.speaker_analysis else None
+    try:
+        if stream is None:
+            stream = voice.probe_stream(job.video_path, job.settings.speaker_audio_stream)["index"]
+        data = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+            "-ss", str(start), "-threads", "4", "-i", job.video_path, "-t", str(duration),
+            "-map", "0:v:0", "-map", f"0:{stream}", "-vf", "scale=640:-2", "-r", "24",
+            "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ac", "2", "-movflags", "frag_keyframe+empty_moov",
+            "-f", "mp4", "pipe:1",
+        ], timeout=30, stderr=subprocess.PIPE)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(422, "Check the source video, English audio track and FFmpeg.") from exc
+    return Response(data, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/jobs/{job_id}/lines/{position}/agreement")
+async def preview_agreement(job_id: str, position: int, gender: Literal["masculine", "feminine"]) -> dict:
+    job = job_manager.get_job(job_id)
+    if not job or not gender_review.supported(job.settings):
+        raise HTTPException(404, "Gender review requires English to Brazilian Portuguese.")
+    source = next((x for x in job.original_lines if x.position == position), None)
+    target = next((x for x in job.translated_lines if x.position == position), None)
+    if not source or not target:
+        raise HTTPException(404, "Subtitle unavailable.")
+    hit = gender_review.review(job)["items"].get(position)
+    if not hit:
+        raise HTTPException(409, "This line has changed. Refresh the workshop.")
+    focus = ", ".join(hit["words"]) or "the personal expression"
+    instruction = (
+        f"The viewer requests {gender} agreement for the person described by {focus} "
+        "in the current Brazilian Portuguese translation. This overrides earlier guesses. "
+        "For direct address use the listener, for thanks use the speaker. "
+        "Change only the affected word and its dependent agreement. Keep all other wording, "
+        "punctuation, line breaks and formatting. Return only the revised translation."
+    )
+    try:
+        revised, _ = await job_manager.translator.retranslate_line(
+            job.settings, source, target, job_manager._context_for_line(job, position),
+            reference_subtitles=job_manager._reference_payload_for_positions(job, [position]).get(position, []),
+            extra_instruction=instruction,
+        )
+    except (httpx.HTTPError, ModelRequestTimeout, ValueError, RuntimeError) as exc:
+        raise HTTPException(502, "No preview returned. Check the translation model and retry.") from exc
+    if not revised.text.strip():
+        raise HTTPException(502, "The model returned an empty line.")
+    return {"before": target.text, "after": revised.text}
+
+
 @app.patch("/api/jobs/{job_id}/lines/{position}")
 async def update_translated_line(
     job_id: str,
@@ -1140,6 +1200,11 @@ async def update_translated_line(
     request: UpdateTranslatedLineRequest,
     view: Literal["full", "review"] = "full",
 ) -> dict:
+    if request.expected_text is not None:
+        current = job_manager.get_job(job_id)
+        saved = next((x.text for x in current.translated_lines if x.position == position), None) if current else None
+        if saved != request.expected_text:
+            raise HTTPException(status_code=409, detail="The translation has changed. Refresh before saving.")
     job = job_manager.update_translated_line(job_id, position, request.text, request.resolution_mode)
     if not job:
         raise HTTPException(status_code=404, detail="Translated subtitle line not found")

@@ -323,6 +323,7 @@ class TranslationJob(BaseModel):
 
 
 class UpdateTranslatedLineRequest(BaseModel):
+    expected_text: str | None = None
     text: str
     resolution_mode: str = "save"
 

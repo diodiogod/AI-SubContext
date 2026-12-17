@@ -1,0 +1,44 @@
+[data-filter="gender"][hidden], #gender-bar[hidden] { display: none !important; }
+#gender-bar, .agreement-heading, .agreement-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+}
+#gender-bar, .agreement-heading { justify-content: space-between; }
+#gender-bar, .agreement-panel {
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  border-radius: .75rem;
+  padding: .75rem;
+  font-size: .84rem;
+  line-height: 1.4;
+  color: var(--text);
+}
+#gender-bar { margin-bottom: .65rem; }
+.agreement-panel, .agreement-preview { display: grid; gap: .55rem; }
+.agreement-preview { border-top: 1px solid var(--line); padding-top: .6rem; }
+.agreement-actions label { display: inline-flex; align-items: center; gap: .4rem; margin: 0; cursor: pointer; }
+.agreement-actions input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+.agreement-panel summary { color: var(--muted); cursor: pointer; }
+.agreement-panel button, #gender-bar button { padding: .5rem .65rem; min-height: 2rem; font-size: .8rem; }
+.agreement-panel .primary, #gender-bar .primary { background: var(--accent); color: var(--primary-button-text, var(--bg)); }
+.agreement-word { border-radius: .24em; background: #ffbf423b; color: inherit; box-shadow: inset 0 -2px #f4ae41; }
+.agreement-tag { display: block; color: var(--accent); font-size: .69rem; margin-top: .25rem; text-transform: capitalize; }
+.agreement-tag.conflict { color: color-mix(in srgb, #ffab32 65%, var(--text)); }
+#gender-video:empty { display: none; }
+#gender-video video { display: block; width: 100%; border-radius: .45rem; }
+
+.gender-mode .review-side-body:has(.agreement-panel) :is(.review-decision-bar, .review-keyboard-hint, .review-retranslate-group),
+.gender-mode .review-flagged-actions,
+.gender-mode #review-select-lines { display: none; }
+.gender-mode .review-side-body { scroll-padding-bottom: .7rem; }
+.gender-mode .table-reasons { display: flex; flex-wrap: wrap; gap: .2rem; }
+.gender-mode .table-reasons > * { white-space: normal; overflow-wrap: anywhere; }
+.gender-mode .agreement-heading strong { font-size: .88rem; }
+.gender-mode .agreement-actions label { align-self: center; }
+.gender-mode .agreement-actions input { margin: 0; flex-shrink: 0; }
+.gender-mode .agreement-panel .job-meta { line-height: 1.35; }
+@media (min-width: 1120px) {
+  .review-page.gender-mode .review-layout { grid-template-columns: minmax(0, 1fr) clamp(355px, 28vw, 460px); }
+}

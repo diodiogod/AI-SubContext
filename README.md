@@ -78,6 +78,8 @@ Right now, testing has been centered on [LM Studio](https://lmstudio.ai/) using 
 ### Review
 
 - dedicated Review Workspace with table-style line review
+- **Gender review** for English → Brazilian Portuguese (pt-BR). Open **Subtitles → Gender review** to check highlighted words. Voice hints prioritize possible conflicts. Without saved voice evidence, the list uses broader text checks. These checks cover selected expressions and can miss errors.
+- Play the scene when the source video and FFmpeg are available. Choose **Masculine** or **Feminine** for a model preview, or enable **Queue choices** and use **Preview all**. Review and save each change individually. **Undo** restores the latest saved text during the current session. **Looks correct** dismisses a candidate in this tab. Use **Reopen** to bring dismissed lines back.
 - suspect / fixed / error counters and filters
 - live pending, translating, retrying, missing, and provisional line states while a batch is still running
 - program-owned subtitle color/font restoration, malformed-format detection, and neighboring-cue drift recovery

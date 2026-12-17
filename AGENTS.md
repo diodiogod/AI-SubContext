@@ -1,5 +1,7 @@
 ## Runtime Note
 
+- Reuse the local NInfer server when available. Leave NInfer running after tests, even when you launched it. Only close it if the user explicitly asks.
+
 - This repo is often used from WSL while LM Studio and the subtitle app run on Windows.
 - Do not assume WSL `127.0.0.1` can reach Windows `localhost`.
 - If `http://127.0.0.1:1234` or the app port looks down from WSL, verify from Windows before concluding LM Studio or the app is stopped.
