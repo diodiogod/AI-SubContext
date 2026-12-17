@@ -1,7 +1,7 @@
-"""English to Brazilian Portuguese review candidates. Never change a translation."""
+"""Review candidates for English dialogue translated into supported languages. Never change a translation."""
 import re
 
-from app.dialogue import clean, turns
+from app.dialogue import PERSON as ENGLISH_PERSON, PLURAL, clean, turns
 
 
 def turn_evidence(source, translation):
@@ -114,13 +114,125 @@ def detect(source, translation, *, expanded=False, personal=False):
     return sorted(reasons)
 
 
+LANGUAGES = {"pt-br": "Portuguese (Brazil)", "es": "Spanish", "it": "Italian", "fr": "French"}
+ALIASES = {label.lower(): code for code, label in LANGUAGES.items()}
+ALIASES["brazilian portuguese"] = "pt-br"
 
-def supported(settings):
-    source = settings.source_language.lower().replace("_", "-")
-    target = settings.target_language.lower().replace("_", "-")
-    return source in ("en", "en-us", "en-gb", "english") and target in (
-        "pt-br", "brazilian portuguese", "portuguese (brazil)",
-    )
+
+def target_code(settings):
+    source = settings.source_language.strip().lower().replace("_", "-")
+    target = settings.target_language.strip().lower().replace("_", "-")
+    if not re.fullmatch(r"english|en(?:-[a-z]{2})?", source):
+        return None
+    if target in LANGUAGES:
+        return target
+    if re.fullmatch(r"(?:es|it|fr)-(?:[a-z]{2}|[0-9]{3})", target):
+        return target.split("-")[0]
+    return ALIASES.get(target)
+
+
+# Only match a personal predicate and a known, singular, gender-changing form.
+# Generic endings would misclassify nouns, gerunds and invariant adjectives.
+def _pairs(regular, irregular=""):
+    pairs = [(stem + "o", stem + "a") for stem in regular.split()]
+    pairs.extend(pair.split("/") for pair in irregular.split())
+    return {word: (gender, masculine, feminine)
+            for masculine, feminine in pairs
+            for gender, word in (("masculine", masculine), ("feminine", feminine))}
+
+
+FORMS = {
+    "es": _pairs(
+        "amig honest sincer franc sol cansad list preparad perdid preocupad casad solter "
+        "agotad asustad orgullos avergonzad guap hermos bonit enfadad enojad molest "
+        "relajad nervios segur equivocad mentiros rápid simpátic peligros loc buen mal "
+        "adoptad invitad detenid herid confundid decepcionad encantad "
+        "vegetarian vegan ocupad acostumbrad content furios querid "
+        "sorprendid agradecid convencid tranquil callad muert viv atrapad atractiv",
+        "trabajador/trabajadora actor/actriz señor/señora doctor/doctora",
+    ),
+    "it": _pairs(
+        "amic onest sincer franc sol stanc pront preparat pers preoccupat sposat "
+        "esaust spaventat orgoglios imbarazzat bell arrabbiat rilassat nervos sicur "
+        "bugiard rapid simpatic pericolos pazz brav buon adottat invitat arrestat "
+        "ferit confus delus sorpres vegetarian vegan occupat abituat content furios "
+        "car grat convint tranquill zitt mort viv bloccat fidanzat andat stat nat "
+        "tornat arrivat rimast uscit venut partit scusat sbagliat",
+        "attore/attrice signore/signora dottore/dottoressa",
+    ),
+    "fr": _pairs("", """
+        ami/amie franc/franche seul/seule fatigué/fatiguée prêt/prête
+        préparé/préparée perdu/perdue inquiet/inquiète marié/mariée épuisé/épuisée
+        effrayé/effrayée fier/fière gêné/gênée beau/belle joli/jolie fâché/fâchée
+        énervé/énervée détendu/détendue nerveux/nerveuse sûr/sûre trompé/trompée
+        menteur/menteuse dangereux/dangereuse fou/folle bon/bonne mauvais/mauvaise
+        adopté/adoptée invité/invitée arrêté/arrêtée blessé/blessée confus/confuse
+        déçu/déçue ravi/ravie surpris/surprise végétarien/végétarienne occupé/occupée
+        habitué/habituée content/contente furieux/furieuse cher/chère chéri/chérie
+        reconnaissant/reconnaissante convaincu/convaincue mort/morte vivant/vivante
+        coincé/coincée désolé/désolée heureux/heureuse gentil/gentille né/née
+        arrivé/arrivée venu/venue parti/partie allé/allée resté/restée rentré/rentrée
+        sorti/sortie tombé/tombée devenu/devenue acteur/actrice
+    """),
+}
+
+PREDICATES = {
+    "es": re.compile(
+        r"\b(?:(?P<self>soy|estoy|estaba|era|fui|me siento|parezco|he sido)|"
+        r"eres|estás|estabas|eras|fuiste|pareces|te sientes|sos|debes ser|"
+        r"tienes que ser|necesitas ser|sé|usted (?:es|está))"
+        r"(?: (?:un|una|el|la|muy|tan|más|menos|siempre|poco|realmente|bastante)){0,3} (\w+)\b"
+    ),
+    "it": re.compile(
+        r"\b(?:(?P<self>sono|ero|mi sento|sembro|sarò)|sei|eri|ti senti|sembri|devi essere|sii|sarai)"
+        r"(?: (?:un|una|il|la|molto|così|più|meno|sempre|davvero|proprio)){0,3} (?:un')?(\w+)\b"
+    ),
+    "fr": re.compile(
+        r"\b(?:(?P<self>je suis|j'étais|je me sens|je serai|je ne suis)|"
+        r"tu es|t'es|tu étais|tu n'es|tu te sens|tu dois être|vous êtes|vous devez être|sois|soyez)"
+        r"(?: (?:un|une|le|la|très|si|plus|moins|toujours|vraiment|pas|jamais|trop|bien)){0,3} (\w+)\b"
+    ),
+}
+ADDRESS = re.compile(r"\b(?:babe|baby|darling|honey|sweetheart|sweetie|dear|buddy|pal)\b")
+VOCATIVES = {
+    "es": r"(?:querid|guap|bonit|amig)[oa]",
+    "it": r"(?:car|bell|amic|tesorin)[oa]",
+    "fr": r"(?:mon |ma )?(?:chéri|chérie|cher|chère|ami|amie)",
+}
+
+
+def personal_candidate(source, translation, hints, code):
+    en, text = clean(source), clean(translation)
+    if len(turns(source)) != 1 or len(turns(translation)) != 1 or PLURAL.search(en):
+        return None
+    if ADDRESS.search(en):
+        match = re.search(r"(?:^|[,!?:] )[¡¿]?(" + VOCATIVES[code] + r")(?= ?[,.!?:]|$)", text)
+        if match:
+            return dict(kind="check", words=[match[1].split()[-1]], address=True)
+    roles = {m.lastgroup for m in ENGLISH_PERSON.finditer(en)} - {"thanks"}
+    if len(roles) != 1:
+        return None
+    role = roles.pop()
+    for match in PREDICATES[code].finditer(text):
+        if bool(match["self"]) != (role == "self"):
+            continue
+        word = match[2]
+        # In "a good person", the adjective agrees with the noun, regardless of the speaker.
+        if re.match(r" (?:persona|personne)\b", text[match.end():]):
+            continue
+        forms = FORMS[code].get(word)
+        if not forms:
+            continue
+        actual, masculine, feminine = forms
+        phrases = [m[0] for m in ENGLISH_PERSON.finditer(en) if m.lastgroup == role and m[0] in hints]
+        expected = {hints[phrase] for phrase in phrases}
+        if expected == {actual}:
+            continue
+        result = dict(kind="check", words=[word], forms={"masculine": masculine, "feminine": feminine})
+        if len(expected) == 1 and expected <= {"masculine", "feminine"}:
+            result.update(kind="conflict", expected=expected.pop(), phrases=phrases)
+        return result
+    return None
 
 
 def candidate(source, translation, hints, known_voice):
@@ -146,8 +258,19 @@ def candidate(source, translation, hints, known_voice):
     return dict(kind="check", words=words, address="address" in reasons)
 
 
+def plausible_revision(before, after, hit, gender):
+    """A small inflection change should not become a model explanation."""
+    if not after.strip() or abs(len(after) - len(before)) > max(14, len(before) // 3):
+        return False
+    if after.count("\n") != before.count("\n"):
+        return False
+    form = hit.get("forms", {}).get(gender)
+    return not form or form in re.findall(r"\w+", clean(after))
+
+
 def review(job):
-    if not supported(job.settings):
+    code = target_code(job.settings)
+    if not code:
         return None
     state = job.speaker_analysis
     speakers = state.speakers if state else []
@@ -159,8 +282,12 @@ def review(job):
             continue
         voice = speakers[i] if 0 <= i < len(speakers) else None
         known = bool(voice and state.agreement.get(voice) in ("masculine", "feminine"))
-        hit = candidate(originals[i], line.text, state.hints.get(i, {}) if state else {}, known)
+        hints = state.hints.get(i, {}) if state else {}
+        if code == "pt-br":
+            hit = candidate(originals[i], line.text, hints, known)
+        else:
+            hit = personal_candidate(originals[i], line.text, hints, code)
         if hit:
             items[i] = hit
-    return dict(items=items, has_voice=bool(state and state.agreement and speakers),
+    return dict(items=items, language=LANGUAGES[code], has_voice=bool(state and state.agreement and speakers),
                 video=bool(job.video_path))

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.config import TranslationSettings
-from app.gender_review import candidate, review
+from app.gender_review import candidate, personal_candidate, review
 from app.models import JobStatus, SpeakerAnalysis, SubtitleLine, TranslationJob
 
 
@@ -41,7 +41,7 @@ class GenderReviewTests(unittest.TestCase):
         self.assertIsNone(candidate("Thank you.", "Obrigado.", {"I": "masculine", "you": "feminine"}, True))
 
     def test_language_scope(self):
-        for language in ("pt-PT", "es", "fr"):
+        for language in ("pt-PT", "de", "ja"):
             self.job.settings.target_language = language
             self.assertIsNone(review(self.job))
             self.assertEqual(self.client.post(self.path + "/agreement?gender=feminine").status_code, 404)
@@ -63,3 +63,81 @@ class GenderReviewTests(unittest.TestCase):
             response = self.client.patch(self.path, json={"text": "Obrigada.", "expected_text": "Old text"})
             self.assertEqual(response.status_code, 409)
             save.assert_not_called()
+
+    def test_personal_forms_and_roles(self):
+        for code, source, text, wrong, correct in [
+            ("es", "I'm very tired.", "Estoy muy cansado.", "cansado", "cansada"),
+            ("it", "I'm tired.", "Sono stanco.", "stanco", "stanca"),
+            ("fr", "I'm very happy.", "Je suis très heureux.", "heureux", "heureuse"),
+            ("fr", "I'm proud of you.", "Je suis <i>fier</i> de toi.", "fier", "fière"),
+        ]:
+            with self.subTest(code=code, text=text):
+                hit = personal_candidate(source, text, {"i'm": "feminine"}, code)
+                self.assertEqual(hit["kind"], "conflict")
+                self.assertEqual(hit["words"], [wrong])
+                self.assertEqual(hit["forms"]["feminine"], correct)
+                self.assertIsNone(personal_candidate(source, text, {"i'm": "masculine"}, code))
+                self.assertEqual(personal_candidate(source, text, {}, code)["kind"], "check")
+        for code, text in [("es", "Estás lista."), ("it", "Sei pronta."), ("fr", "Tu es prête.")]:
+            hit = personal_candidate("You're ready.", text, {"you're": "masculine"}, code)
+            self.assertEqual(hit["expected"], "masculine")
+            self.assertIsNone(personal_candidate("I'm ready.", text, {"i'm": "masculine"}, code))
+
+    def test_vocatives_and_neutral_language(self):
+        for code, address, thanks, neutral in [
+            ("es", "¡Querida!", "Gracias.", "Estoy feliz."),
+            ("it", "Cara!", "Grazie.", "Sono felice."),
+            ("fr", "Ma chérie !", "Merci.", "Je suis honnête."),
+        ]:
+            hit = personal_candidate("Babe!", address, {}, code)
+            self.assertTrue(hit["address"])
+            self.assertEqual(hit["kind"], "check")
+            self.assertIsNone(personal_candidate("Thank you.", thanks, {"thank you": "feminine"}, code))
+            self.assertIsNone(personal_candidate("I'm happy.", neutral, {"i'm": "masculine"}, code))
+        self.assertIsNone(personal_candidate("You're both ready.", "Vous êtes prêts.", {}, "fr"))
+        self.assertIsNone(personal_candidate("I'm late and you're tired.", "Sono stanco.", {}, "it"))
+        self.assertIsNone(personal_candidate("The door is ready.", "La puerta está lista.", {}, "es"))
+
+    def test_language_variants_and_preview_prompt(self):
+        self.job.original_lines[0].text = "I'm ready."
+        self.job.speaker_analysis.hints = {0: {"i'm": "feminine"}}
+        for code, label, original, word in [
+            ("es-419", "Spanish", "Estoy listo.", "lista"),
+            ("it_IT", "Italian", "Sono pronto.", "pronta"),
+            ("fr-CA", "French", "Je suis prêt.", "prête"),
+        ]:
+            self.job.settings.target_language = code
+            self.job.translated_lines[0].text = original
+            self.assertEqual(review(self.job)["language"], label)
+            with patch.object(main.job_manager.translator, "retranslate_line", new_callable=AsyncMock,
+                              return_value=(self.job.translated_lines[0].model_copy(update={"text": word}), None)) as model:
+                response = self.client.post(self.path + "/agreement?gender=feminine")
+            self.assertEqual(response.status_code, 200)
+            instruction = model.call_args.kwargs["extra_instruction"]
+            self.assertIn(label, instruction)
+            self.assertIn(word, instruction)
+            self.assertNotIn("Portuguese", instruction)
+        self.job.settings.source_language = "de"
+        self.assertIsNone(review(self.job))
+
+    def test_articles_and_invariant_nouns(self):
+        hit = personal_candidate("I'm a friend.", "Sono un’amica.", {"i'm": "masculine"}, "it")
+        self.assertEqual(hit["forms"]["masculine"], "amico")
+        self.assertIsNone(personal_candidate("I'm a good person.", "Soy una buena persona.",
+                                             {"i'm": "masculine"}, "es"))
+
+    def test_preview_retries_model_commentary(self):
+        line = self.job.translated_lines[0]
+        commentary = line.model_copy(update={"text": "The correct translation for a woman is Obrigada."})
+        fixed = line.model_copy(update={"text": "Obrigada."})
+        with patch.object(main.job_manager.translator, "retranslate_line", new_callable=AsyncMock,
+                          side_effect=[(commentary, None), (fixed, None)]) as model:
+            response = self.client.post(self.path + "/agreement?gender=feminine")
+            self.assertEqual(model.await_count, 2)
+            self.assertEqual(response.json()["after"], "Obrigada.")
+        with patch.object(main.job_manager.translator, "retranslate_line", new_callable=AsyncMock,
+                          return_value=(commentary, None)) as model:
+            response = self.client.post(self.path + "/agreement?gender=feminine")
+            self.assertEqual(model.await_count, 2)
+            self.assertEqual(response.status_code, 502)
+        self.assertEqual(self.job.translated_lines[0].text, "Obrigado.")

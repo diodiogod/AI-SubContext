@@ -63,7 +63,7 @@ function renderGenderBar(job) {
   const skipped = getLines(job).filter(line => line.gender && genderChoice(line)?.dismissed).length;
   const queued = lines.filter(line => genderChoice(line)?.gender && !genderChoice(line).after && !genderChoice(line).unchanged);
   const busy = reviewActionBusy();
-  bar.innerHTML = `<div><strong>English → Portuguese (Brazil)</strong>
+  bar.innerHTML = `<div><strong>English → ${escapeHtml(job.gender_review.language)}</strong>
     <div class="job-meta">${job.gender_review?.has_voice ? conflicts + (conflicts === 1 ? " likely mismatch" : " likely mismatches") : "No voice evidence"} · ${lines.length - conflicts} worth checking</div></div>
     <div class="agreement-actions">
     ${skipped ? genderButton("restore", `Reopen (${skipped})`, busy) : ""}
@@ -80,7 +80,7 @@ function genderInspector(job, line, disabled) {
   const conflict = hit.kind === "conflict";
   const reason = conflict
     ? `The voice hints suggest ${hit.expected} agreement for “${hit.phrases.join("”, “")}”.`
-    : hit.address ? "Check who is being addressed." : "Voice evidence is missing. Check who the words describe.";
+    : hit.address ? "Check who is being addressed." : "No clear agreement hint. Check who the words describe.";
   const neighbors = [line.position - 1, line.position + 1].map(i => getLine(job, i)).filter(Boolean);
   const locked = disabled || ["processing", "queued"].includes(job.status);
   const preview = choice?.after;

@@ -1163,34 +1163,42 @@ def review_clip(job_id: str, position: int) -> Response:
 @app.post("/api/jobs/{job_id}/lines/{position}/agreement")
 async def preview_agreement(job_id: str, position: int, gender: Literal["masculine", "feminine"]) -> dict:
     job = job_manager.get_job(job_id)
-    if not job or not gender_review.supported(job.settings):
-        raise HTTPException(404, "Gender review requires English to Brazilian Portuguese.")
+    review = gender_review.review(job) if job else None
+    if not review:
+        raise HTTPException(404, "Gender review is unavailable for this language pair.")
     source = next((x for x in job.original_lines if x.position == position), None)
     target = next((x for x in job.translated_lines if x.position == position), None)
     if not source or not target:
         raise HTTPException(404, "Subtitle unavailable.")
-    hit = gender_review.review(job)["items"].get(position)
+    hit = review["items"].get(position)
     if not hit:
         raise HTTPException(409, "This line has changed. Refresh the workshop.")
     focus = ", ".join(hit["words"]) or "the personal expression"
     instruction = (
         f"The viewer requests {gender} agreement for the person described by {focus} "
-        "in the current Brazilian Portuguese translation. This overrides earlier guesses. "
+        f"in the current {review['language']} translation. This overrides earlier guesses. "
         "For direct address use the listener, for thanks use the speaker. "
         "Change only the affected word and its dependent agreement. Keep all other wording, "
         "punctuation, line breaks and formatting. Return only the revised translation."
     )
-    try:
-        revised, _ = await job_manager.translator.retranslate_line(
-            job.settings, source, target, job_manager._context_for_line(job, position),
-            reference_subtitles=job_manager._reference_payload_for_positions(job, [position]).get(position, []),
-            extra_instruction=instruction,
+    if hit.get("forms"):
+        instruction += f" Use the form {hit['forms'][gender]} and matching articles where applicable."
+    references = job_manager._reference_payload_for_positions(job, [position]).get(position, [])
+    for _attempt in range(2):
+        try:
+            revised, _ = await job_manager.translator.retranslate_line(
+                job.settings, source, target, job_manager._context_for_line(job, position),
+                reference_subtitles=references, extra_instruction=instruction,
+            )
+        except (httpx.HTTPError, ModelRequestTimeout, ValueError, RuntimeError) as exc:
+            raise HTTPException(502, "No preview returned. Check the translation model and retry.") from exc
+        if gender_review.plausible_revision(target.text, revised.text, hit, gender):
+            return {"before": target.text, "after": revised.text}
+        instruction += (
+            " The previous response was unusable. Return the complete subtitle in the translation "
+            "field, without comments, explanations or instructions. Keep it as short as the original."
         )
-    except (httpx.HTTPError, ModelRequestTimeout, ValueError, RuntimeError) as exc:
-        raise HTTPException(502, "No preview returned. Check the translation model and retry.") from exc
-    if not revised.text.strip():
-        raise HTTPException(502, "The model returned an empty line.")
-    return {"before": target.text, "after": revised.text}
+    raise HTTPException(502, "No usable agreement change returned. Try editing the line directly.")
 
 
 @app.patch("/api/jobs/{job_id}/lines/{position}")
