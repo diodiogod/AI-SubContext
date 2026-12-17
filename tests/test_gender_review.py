@@ -41,7 +41,7 @@ class GenderReviewTests(unittest.TestCase):
         self.assertIsNone(candidate("Thank you.", "Obrigado.", {"I": "masculine", "you": "feminine"}, True))
 
     def test_language_scope(self):
-        for language in ("pt-PT", "de", "ja"):
+        for language in ("pt", "nl", "ja"):
             self.job.settings.target_language = language
             self.assertIsNone(review(self.job))
             self.assertEqual(self.client.post(self.path + "/agreement?gender=feminine").status_code, 404)
@@ -141,3 +141,67 @@ class GenderReviewTests(unittest.TestCase):
             self.assertEqual(model.await_count, 2)
             self.assertEqual(response.status_code, 502)
         self.assertEqual(self.job.translated_lines[0].text, "Obrigado.")
+
+    def test_additional_languages(self):
+        cases = [
+            ("pt-PT", "You're tired.", "Estás cansado.", "Estás cansada.", "you're"),
+            ("ro-RO", "I'm ready.", "Sunt pregătit.", "Sunt pregătită.", "i'm"),
+            ("ru", "I forgot.", "Я забыл.", "Я забыла.", ""),
+            ("pl", "I said so.", "Tak powiedziałem.", "Tak powiedziałam.", ""),
+            ("uk", "I knew.", "Я знав.", "Я знала.", ""),
+            ("cs", "I saw it.", "Viděl jsem to.", "Viděla jsem to.", ""),
+        ]
+        for code, source, wrong, right, phrase in cases:
+            with self.subTest(code=code):
+                self.job.settings.target_language = code
+                self.job.original_lines[0].text = source
+                self.job.speaker_analysis.hints = {0: {phrase: "feminine"}} if phrase else {}
+                self.job.translated_lines[0].text = wrong
+                hit = review(self.job)["items"][0]
+                self.assertEqual(hit["kind"], "conflict")
+                self.assertEqual(hit["expected"], "feminine")
+                self.job.translated_lines[0].text = right
+                self.assertFalse(review(self.job)["items"])
+                self.job.original_lines[0].text = "Thank you."
+                self.job.translated_lines[0].text = {
+                    "pt-PT": "Obrigada.", "ro-RO": "Mulțumesc.", "ru": "Спасибо.",
+                    "pl": "Dziękuję.", "uk": "Дякую.", "cs": "Děkuji.",
+                }[code]
+                self.job.speaker_analysis.hints = {0: {"thank you": "feminine"}}
+                self.assertFalse(review(self.job)["items"])
+
+    def test_listener_agreement_does_not_inherit_speaker(self):
+        for code, text in [("ro", "Ești pregătit?"), ("ru", "Ты готов?"), ("pl", "Jesteś gotowy?"),
+                           ("uk", "Ти готовий?"), ("cs", "Jsi připravený?")]:
+            with self.subTest(code=code):
+                hit = personal_candidate("Are you ready?", text, {}, code, "feminine")
+                self.assertEqual(hit["kind"], "check")
+                self.assertIsNone(personal_candidate("Are you ready?", text,
+                                                     {"are you": "masculine"}, code, "feminine"))
+                self.assertIsNone(personal_candidate("Are you both ready?", text, {}, code))
+
+    def test_german_personal_nouns(self):
+        self.job.settings.target_language = "de-DE"
+        self.job.original_lines[0].text = "I am a friend."
+        self.job.translated_lines[0].text = "Ich bin ein Freund."
+        self.job.speaker_analysis.hints = {0: {"i am": "feminine"}}
+        hit = review(self.job)["items"][0]
+        self.assertEqual(hit["forms"]["feminine"], "Freundin")
+        proposed = self.job.translated_lines[0].model_copy(update={"text": "Ich bin eine Freundin."})
+        with patch.object(main.job_manager.translator, "retranslate_line", new_callable=AsyncMock,
+                          return_value=(proposed, None)) as model:
+            response = self.client.post(self.path + "/agreement?gender=feminine")
+            self.assertEqual(response.json()["after"], proposed.text)
+            self.assertIn("German", model.call_args.kwargs["extra_instruction"])
+            self.assertIn("Freundin", model.call_args.kwargs["extra_instruction"])
+        for text in ("Bist du Arzt?", "Sind Sie ein Arzt?", "Du bist doch Arzt."):
+            hit = personal_candidate("Are you a doctor?", text, {"are you": "feminine"}, "de")
+            self.assertEqual(hit["forms"]["feminine"], "Ärztin")
+        self.assertIsNone(personal_candidate("I'm a doctor.", "Ich bin Ärztin.", {}, "de", "feminine"))
+        self.assertEqual(personal_candidate("I'm a teacher.", "Ich bin Lehrer.", {}, "de")["kind"], "check")
+
+    def test_german_neutral_forms_and_indirect_references(self):
+        for source, text in [("I'm tired.", "Ich bin müde."), ("I'm ready.", "Ich bin bereit."),
+                             ("Thank you.", "Danke."), ("I'm at the doctor's.", "Ich bin beim Arzt."),
+                             ("I'm a victim.", "Ich bin ein Opfer."), ("I'm a guest.", "Ich bin Gast.")]:
+            self.assertIsNone(personal_candidate(source, text, {}, "de", "feminine"))

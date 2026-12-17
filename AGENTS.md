@@ -1,6 +1,7 @@
 ## Runtime Note
 
 - Reuse the local NInfer server when available. Leave NInfer running after tests, even when you launched it. Only close it if the user explicitly asks.
+- When launching NInfer or AI SubContext, run each in its own visible, clearly titled terminal window. Keep the process in the foreground so the user can see logs and stop it with Ctrl+C or by closing the window.
 
 - This repo is often used from WSL while LM Studio and the subtitle app run on Windows.
 - Do not assume WSL `127.0.0.1` can reach Windows `localhost`.

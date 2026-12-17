@@ -1181,7 +1181,14 @@ async def preview_agreement(job_id: str, position: int, gender: Literal["masculi
         "Change only the affected word and its dependent agreement. Keep all other wording, "
         "punctuation, line breaks and formatting. Return only the revised translation."
     )
-    if hit.get("forms"):
+    if hit.get("forms") and gender_review.target_code(job.settings) in {"ru", "uk", "pl", "cs"}:
+        instruction = (
+            f"Copy the current {review['language']} subtitle, replacing '{focus}' with "
+            f"'{hit['forms'][gender]}' for {gender} agreement. Preserve capitalization, "
+            "punctuation and formatting. Change only words that must agree with this person. "
+            "Do not paraphrase."
+        )
+    elif hit.get("forms"):
         instruction += f" Use the form {hit['forms'][gender]} and matching articles where applicable."
     references = job_manager._reference_payload_for_positions(job, [position]).get(position, [])
     for _attempt in range(2):

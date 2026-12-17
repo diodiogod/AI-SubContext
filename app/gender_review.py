@@ -28,7 +28,7 @@ PERSON = re.compile(
 )
 PREDICATE = re.compile(
     r"\b(?:sou|estou|tô|fui|ando|fico|sinto|estava|era|ser|estar|ficar|somos|"
-    r"estamos|é|está|tá|parece|pareço|seja|fique|foi|são|estão|ficou|me deixou|"
+    r"estamos|és|estás|estavas|eras|foste|pareces|sejas|é|está|tá|parece|pareço|seja|fique|foi|são|estão|ficou|me deixou|"
     r"será|serei|seremos|serão|seria|seríamos|sendo|ficaria|ficarei|estaria|estarei)"
     r"(?:\s+(?:um|uma|o|a|muito|tão|bem|meio|mais|menos|mesmo|realmente|seu|sua|"
     r"meu|minha|completamente|sempre|um pouco|todo|toda|super)){0,3}\s+$"
@@ -114,9 +114,13 @@ def detect(source, translation, *, expanded=False, personal=False):
     return sorted(reasons)
 
 
-LANGUAGES = {"pt-br": "Portuguese (Brazil)", "es": "Spanish", "it": "Italian", "fr": "French"}
+LANGUAGES = {
+    "pt-br": "Portuguese (Brazil)", "pt-pt": "Portuguese (Portugal)",
+    "es": "Spanish", "it": "Italian", "fr": "French", "ro": "Romanian",
+    "ru": "Russian", "pl": "Polish", "uk": "Ukrainian", "cs": "Czech", "de": "German",
+}
 ALIASES = {label.lower(): code for code, label in LANGUAGES.items()}
-ALIASES["brazilian portuguese"] = "pt-br"
+ALIASES.update({"brazilian portuguese": "pt-br", "european portuguese": "pt-pt"})
 
 
 def target_code(settings):
@@ -126,8 +130,9 @@ def target_code(settings):
         return None
     if target in LANGUAGES:
         return target
-    if re.fullmatch(r"(?:es|it|fr)-(?:[a-z]{2}|[0-9]{3})", target):
-        return target.split("-")[0]
+    base, _, region = target.partition("-")
+    if base in LANGUAGES and re.fullmatch(r"[a-z]{2}|[0-9]{3}", region):
+        return base
     return ALIASES.get(target)
 
 
@@ -142,6 +147,61 @@ def _pairs(regular, irregular=""):
 
 
 FORMS = {
+    "de": _pairs("", """
+        freund/freundin kollege/kollegin partner/partnerin nachbar/nachbarin
+        schüler/schülerin student/studentin lehrer/lehrerin professor/professorin
+        arzt/ärztin zahnarzt/zahnärztin anwalt/anwältin richter/richterin
+        polizist/polizistin kommissar/kommissarin detektiv/detektivin ermittler/ermittlerin
+        beamter/beamtin soldat/soldatin chef/chefin direktor/direktorin
+        fahrer/fahrerin kellner/kellnerin koch/köchin verkäufer/verkäuferin
+        journalist/journalistin reporter/reporterin schriftsteller/schriftstellerin
+        schauspieler/schauspielerin sänger/sängerin musiker/musikerin künstler/künstlerin
+        ingenieur/ingenieurin pilot/pilotin kunde/kundin patient/patientin
+        zeuge/zeugin täter/täterin mörder/mörderin lügner/lügnerin held/heldin
+        besitzer/besitzerin mitbewohner/mitbewohnerin assistent/assistentin
+    """),
+    "ro": _pairs("", """
+        obosit/obosită pregătit/pregătită singur/singură sigur/sigură
+        fericit/fericită sincer/sinceră cinstit/cinstită prieten/prietenă
+        îngrijorat/îngrijorată supărat/supărată speriat/speriată surprins/surprinsă
+        pierdut/pierdută căsătorit/căsătorită ocupat/ocupată vinovat/vinovată
+        nervos/nervoasă frumos/frumoasă periculos/periculoasă mândru/mândră
+        bun/bună nebun/nebună rănit/rănită mulțumit/mulțumită convins/convinsă
+    """),
+    "ru": _pairs("", """
+        готов/готова уверен/уверена прав/права один/одна счастлив/счастлива
+        рад/рада занят/занята виноват/виновата согласен/согласна болен/больна
+        устал/устала был/была пришёл/пришла ушёл/ушла сказал/сказала
+        хотел/хотела думал/думала знал/знала видел/видела забыл/забыла
+        понял/поняла сделал/сделала смог/смогла вернулся/вернулась
+        испугался/испугалась опоздал/опоздала ошибся/ошиблась
+    """),
+    "uk": _pairs("", """
+        готовий/готова впевнений/впевнена правий/права сам/сама щасливий/щаслива
+        радий/рада зайнятий/зайнята винен/винна згоден/згодна хворий/хвора
+        втомився/втомилася був/була прийшов/прийшла пішов/пішла сказав/сказала
+        хотів/хотіла думав/думала знав/знала бачив/бачила забув/забула
+        зрозумів/зрозуміла зробив/зробила зміг/змогла повернувся/повернулася
+        злякався/злякалася запізнився/запізнилася помилився/помилилася
+    """),
+    "pl": _pairs("", """
+        gotowy/gotowa zmęczony/zmęczona pewny/pewna sam/sama szczęśliwy/szczęśliwa
+        zajęty/zajęta winny/winna chory/chora dumny/dumna szczery/szczera
+        zdenerwowany/zdenerwowana zły/zła zaskoczony/zaskoczona
+        byłem/byłam byłeś/byłaś chciałem/chciałam chciałeś/chciałaś
+        widziałem/widziałam widziałeś/widziałaś wiedziałem/wiedziałam wiedziałeś/wiedziałaś
+        zrobiłem/zrobiłam zrobiłeś/zrobiłaś powiedziałem/powiedziałam powiedziałeś/powiedziałaś
+        przyszedłem/przyszłam przyszedłeś/przyszłaś poszedłem/poszłam poszedłeś/poszłaś
+        myślałem/myślałam myślałeś/myślałaś zapomniałem/zapomniałam zapomniałeś/zapomniałaś
+    """),
+    "cs": _pairs("", """
+        připravený/připravená unavený/unavená jistý/jistá sám/sama šťastný/šťastná
+        rád/ráda zaneprázdněný/zaneprázdněná nemocný/nemocná pyšný/pyšná
+        upřímný/upřímná překvapený/překvapená
+        byl/byla chtěl/chtěla viděl/viděla věděl/věděla udělal/udělala
+        řekl/řekla přišel/přišla odešel/odešla myslel/myslela zapomněl/zapomněla
+        mohl/mohla šel/šla vrátil/vrátila
+    """),
     "es": _pairs(
         "amig honest sincer franc sol cansad list preparad perdid preocupad casad solter "
         "agotad asustad orgullos avergonzad guap hermos bonit enfadad enojad molest "
@@ -177,6 +237,21 @@ FORMS = {
 }
 
 PREDICATES = {
+    # Restrict German to predicate nouns. Adjectives like "müde" do not change.
+    "de": re.compile(
+        r"\b(?:(?P<self>ich (?:bin|war)|(?:bin|war) ich)|du (?:bist|warst)|"
+        r"(?:bist|warst) du|sie (?:sind|waren)|(?:sind|waren) sie)"
+        r"(?: (?:doch|auch|nur|wirklich|nicht|jetzt|noch|schon|von beruf)){0,3}"
+        r"(?: (?:der|die|(?:k?ein|mein|dein|sein|ihr|unser)e?))? (\w+)\b"
+    ),
+    "ro": re.compile(
+        r"\b(?:(?P<self>sunt|eram|am fost|mă simt)|ești|erai|ai fost|te simți|trebuie să fii)"
+        r"(?: (?:un|o|foarte|atât de|mai|prea|chiar)){0,3} (\w+)\b"
+    ),
+    "ru": re.compile(r"\b(?:(?P<self>я)|ты)(?: (?:не|очень|уже|так|совсем|тоже)){0,3} (\w+)\b"),
+    "uk": re.compile(r"\b(?:(?P<self>я)|ти)(?: (?:не|дуже|вже|уже|так|теж)){0,3} (\w+)\b"),
+    "pl": re.compile(r"\b(?:(?P<self>jestem)|jesteś)(?: (?:bardzo|tak|już|naprawdę)){0,2} (\w+)\b"),
+    "cs": re.compile(r"\b(?:(?P<self>jsem|nejsem)|jsi|nejsi)(?: (?:moc|velmi|tak|už)){0,2} (\w+)\b"),
     "es": re.compile(
         r"\b(?:(?P<self>soy|estoy|estaba|era|fui|me siento|parezco|he sido)|"
         r"eres|estás|estabas|eras|fuiste|pareces|te sientes|sos|debes ser|"
@@ -195,39 +270,67 @@ PREDICATES = {
 }
 ADDRESS = re.compile(r"\b(?:babe|baby|darling|honey|sweetheart|sweetie|dear|buddy|pal)\b")
 VOCATIVES = {
+    "de": r"lieber|liebe|süßer|süße|mein lieber|meine liebe",
+    "ro": r"dragul meu|draga mea|iubitule|iubito",
+    "ru": r"дорогой|дорогая|милый|милая",
+    "uk": r"дорогий|дорога|милий|мила|коханий|кохана",
+    "pl": r"kochany|kochana|drogi|droga",
+    "cs": r"milý|milá|drahý|drahá",
     "es": r"(?:querid|guap|bonit|amig)[oa]",
     "it": r"(?:car|bell|amic|tesorin)[oa]",
     "fr": r"(?:mon |ma )?(?:chéri|chérie|cher|chère|ami|amie)",
 }
 
 
-def personal_candidate(source, translation, hints, code):
+def personal_words(code, text):
+    for match in PREDICATES[code].finditer(text):
+        if re.match(r" (?:persona|personne|persoană)\b", text[match.end():]):
+            continue
+        yield "self" if match["self"] else "other", match[2]
+    # Czech auxiliaries can follow the participle. Polish marks person on the verb.
+    if code == "cs":
+        for word, auxiliary in re.findall(r"\b(\w+) (jsem|jsi)\b", text):
+            yield "self" if auxiliary == "jsem" else "other", word
+    if code == "pl":
+        for word in re.findall(r"\b\w+ł[ae][mś]\b", text):
+            yield "self" if word.endswith("m") else "other", word
+
+
+def personal_candidate(source, translation, hints, code, speaker=None):
     en, text = clean(source), clean(translation)
     if len(turns(source)) != 1 or len(turns(translation)) != 1 or PLURAL.search(en):
         return None
     if ADDRESS.search(en):
         match = re.search(r"(?:^|[,!?:] )[¡¿]?(" + VOCATIVES[code] + r")(?= ?[,.!?:]|$)", text)
         if match:
-            return dict(kind="check", words=[match[1].split()[-1]], address=True)
-    roles = {m.lastgroup for m in ENGLISH_PERSON.finditer(en)} - {"thanks"}
+            return dict(kind="check", words=match[1].split(), address=True)
+    matches = [m for m in ENGLISH_PERSON.finditer(en) if m.lastgroup != "thanks"]
+    roles = {m.lastgroup for m in matches}
+    # Voice analysis normally tags only copulas. For simple past-tense dialogue
+    # the speaker is also evidence for first person, never for the listener.
+    if not roles and code in {"ru", "uk", "pl", "cs"}:
+        subject = re.match(r"(?:did )?(i|you)\b", en)
+        if subject:
+            roles.add("self" if subject[1] == "i" else "other")
     if len(roles) != 1:
         return None
     role = roles.pop()
-    for match in PREDICATES[code].finditer(text):
-        if bool(match["self"]) != (role == "self"):
-            continue
-        word = match[2]
-        # In "a good person", the adjective agrees with the noun, regardless of the speaker.
-        if re.match(r" (?:persona|personne)\b", text[match.end():]):
+    for person, word in personal_words(code, text):
+        if person != role:
             continue
         forms = FORMS[code].get(word)
         if not forms:
             continue
         actual, masculine, feminine = forms
-        phrases = [m[0] for m in ENGLISH_PERSON.finditer(en) if m.lastgroup == role and m[0] in hints]
+        phrases = [m[0] for m in matches if m[0] in hints]
         expected = {hints[phrase] for phrase in phrases}
+        if not expected and role == "self" and speaker in ("masculine", "feminine"):
+            phrases = [matches[0][0] if matches else "I"]
+            expected = {speaker}
         if expected == {actual}:
             continue
+        if code == "de":
+            masculine, feminine = masculine.capitalize(), feminine.capitalize()
         result = dict(kind="check", words=[word], forms={"masculine": masculine, "feminine": feminine})
         if len(expected) == 1 and expected <= {"masculine", "feminine"}:
             result.update(kind="conflict", expected=expected.pop(), phrases=phrases)
@@ -265,7 +368,7 @@ def plausible_revision(before, after, hit, gender):
     if after.count("\n") != before.count("\n"):
         return False
     form = hit.get("forms", {}).get(gender)
-    return not form or form in re.findall(r"\w+", clean(after))
+    return not form or form.lower() in re.findall(r"\w+", clean(after))
 
 
 def review(job):
@@ -281,12 +384,12 @@ def review(job):
         if not originals.get(i) or not line.text:
             continue
         voice = speakers[i] if 0 <= i < len(speakers) else None
-        known = bool(voice and state.agreement.get(voice) in ("masculine", "feminine"))
+        speaker = state.agreement.get(voice) if voice else None
         hints = state.hints.get(i, {}) if state else {}
-        if code == "pt-br":
-            hit = candidate(originals[i], line.text, hints, known)
+        if code in ("pt-br", "pt-pt"):
+            hit = candidate(originals[i], line.text, hints, speaker in ("masculine", "feminine"))
         else:
-            hit = personal_candidate(originals[i], line.text, hints, code)
+            hit = personal_candidate(originals[i], line.text, hints, code, speaker)
         if hit:
             items[i] = hit
     return dict(items=items, language=LANGUAGES[code], has_voice=bool(state and state.agreement and speakers),

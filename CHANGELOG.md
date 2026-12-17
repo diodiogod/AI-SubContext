@@ -5,6 +5,15 @@ All notable changes to AI SubContext are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-17
+
+### Added
+
+- Open Gender Review in Subtitle Workshop to check English subtitles translated into Brazilian or European Portuguese, Spanish, Italian, French, Romanian, Russian, Polish, Ukrainian, Czech or German.
+- See highlighted words and likely conflicts with saved voice hints first. Without voice hints, the filter offers a broader list of expressions worth checking.
+- Play a short clip from the source video or read nearby dialogue to check who is speaking and who they mean.
+- Choose masculine or feminine agreement to preview a revision, or queue several choices and preview them together. Save each revision individually, dismiss correct lines and undo the latest saved change.
+
 ## [0.5.1] - 2026-12-14
 
 ### Added

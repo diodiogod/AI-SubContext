@@ -4,10 +4,10 @@
 [![Stars](https://img.shields.io/github/stars/diodiogod/ai-subcontext?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext/stargazers)
 [![Issues](https://img.shields.io/github/issues/diodiogod/ai-subcontext?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext/issues)
 [![Forks](https://img.shields.io/github/forks/diodiogod/ai-subcontext?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext/network/members)
-[![Version](https://img.shields.io/badge/version-0.5.1-1f6feb?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext)
+[![Version](https://img.shields.io/badge/version-0.6.0-1f6feb?style=for-the-badge)](https://github.com/diodiogod/ai-subcontext)
 [![Ko-Fi](https://img.shields.io/badge/Ko--fi-F16061?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/diogogo)
 
-# AI SubContext v0.5.1
+# AI SubContext v0.6.0
 
 Make quality subtitles with live context control using local models.
 
@@ -78,7 +78,7 @@ Right now, testing has been centered on [LM Studio](https://lmstudio.ai/) using 
 ### Review
 
 - dedicated Review Workspace with table-style line review
-- **Gender review** for English → Brazilian Portuguese (pt-BR), Spanish (es), Italian (it) or French (fr). Open **Subtitles → Gender review** to check highlighted words. Voice hints prioritize possible conflicts. Without saved voice evidence, the list uses broader text checks. These checks cover selected expressions and can miss errors. Spanish, Italian and French currently focus on singular first- and second-person descriptions and terms of address. Regional codes such as es-MX and fr-CA use the same rules as their base language.
+- **Gender review** for English → Brazilian Portuguese (pt-BR), European Portuguese (pt-PT), Spanish (es), Italian (it), French (fr), Romanian (ro), Russian (ru), Polish (pl), Ukrainian (uk), Czech (cs) or German (de). Open **Subtitles → Gender review** to check highlighted words. Voice hints prioritize possible conflicts. Without saved voice evidence, the list uses broader text checks. These checks cover selected expressions and can miss errors. Coverage focuses on singular personal descriptions and terms of address. Russian, Polish, Ukrainian and Czech also check selected past-tense verbs. German focuses on personal nouns and occupations after forms of *sein* and selected terms of address. Regional codes such as es-MX and fr-CA use the same rules as their base language.
 - Play the scene when the source video and FFmpeg are available. Choose **Masculine** or **Feminine** for a model preview, or enable **Queue choices** and use **Preview all**. Review and save each change individually. **Undo** restores the latest saved text during the current session. **Looks correct** dismisses a candidate in this tab. Use **Reopen** to bring dismissed lines back.
 - suspect / fixed / error counters and filters
 - live pending, translating, retrying, missing, and provisional line states while a batch is still running
